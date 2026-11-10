@@ -15,6 +15,7 @@ if contract.get('version') != 1:
     raise SystemExit('Unsupported or missing iOS fixture contract')
 required = {str(p.relative_to(root)) for p in (root / 'internal/preview/testdata/g18').glob('*.json')}
 required |= {str(p.relative_to(root)) for p in (root / 'internal/analysis/testdata/g17').glob('*.preview.json')}
+required |= {str(p.relative_to(root)) for p in (root / 'internal/walkthrough/testdata/source-context').glob('*.json')}
 seen = set()
 for entry in contract['fixtures']:
     source = entry.get('backend_path')
