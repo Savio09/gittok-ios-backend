@@ -34,7 +34,12 @@ func main() {
 	if err != nil {
 		log.Fatal("gittok: authentication configuration rejected")
 	}
-	previewSvc, mode, err := previewService(context.Background(), cfg)
+	scheduler, err := githubclient.NewScheduler(githubclient.DefaultScheduleLimits())
+	if err != nil {
+		log.Fatal("gittok: invalid GitHub scheduling configuration")
+	}
+	defer scheduler.Close()
+	previewSvc, mode, err := previewService(context.Background(), cfg, githubclient.WithScheduler(scheduler))
 	if err != nil {
 		log.Fatalf("gittok: preview service: %v", err)
 	}
@@ -42,12 +47,12 @@ func main() {
 	// previewService has verified this same public-only credential at startup.
 	// Discovery also checks scopes on every response; the broad legacy token
 	// must never be used for public discovery.
-	discoveryClient, err := githubclient.NewPublic(cfg.PublicToken, githubclient.WithUserAgent("gittok-discovery"))
+	discoveryClient, err := githubclient.NewPublic(cfg.PublicToken, githubclient.WithUserAgent("gittok-discovery"), githubclient.WithScheduler(scheduler))
 	if err != nil {
 		log.Fatal("gittok: public discovery credential rejected")
 	}
 	feedSvc := feed.NewPublicDiscoveryService(discoveryClient, 10*time.Minute)
-	walkthroughSvc, closeWalkthrough, err := walkthroughService(context.Background(), cfg)
+	walkthroughSvc, closeWalkthrough, err := walkthroughService(context.Background(), cfg, githubclient.WithScheduler(scheduler))
 	if err != nil {
 		log.Fatalf("gittok: walkthrough service: %v", err)
 	}

@@ -63,17 +63,38 @@ func (b *RequestBudget) check(take bool) error {
 	return nil
 }
 
-type budgetTransport struct{ base http.RoundTripper }
+type budgetTransport struct {
+	base      http.RoundTripper
+	scheduler *Scheduler
+}
 
 // RoundTrip is the physical request boundary (https://pkg.go.dev/net/http#RoundTripper).
 func (t budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
+	var lease *scheduleLease
+	if t.scheduler != nil {
+		var err error
+		lease, err = t.scheduler.acquire(r.Context(), r.URL.Path)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := requestBudget(r.Context()).check(true); err != nil {
+		lease.finish()
 		return nil, err
 	}
-	return t.base.RoundTrip(r)
+	resp, err := t.base.RoundTrip(r)
+	if t.scheduler != nil {
+		t.scheduler.observe(r.URL.Path, resp)
+	}
+	if err != nil || resp == nil || resp.Body == nil {
+		lease.finish()
+	} else if lease != nil {
+		resp.Body = &scheduledBody{ReadCloser: resp.Body, lease: lease}
+	}
+	return resp, err
 }
 
 // capResponses reads at most maxBytes+1; the extra byte detects an oversized
@@ -113,3 +134,11 @@ func (r *responseReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// The concurrency lease covers response consumption, including redirects.
+type scheduledBody struct {
+	io.ReadCloser
+	lease *scheduleLease
+}
+
+func (b *scheduledBody) Close() error { err := b.ReadCloser.Close(); b.lease.finish(); return err }

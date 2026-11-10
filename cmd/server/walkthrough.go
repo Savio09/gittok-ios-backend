@@ -11,7 +11,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
 
-func walkthroughService(ctx context.Context, cfg config.Config) (*walkthrough.Service, func() error, error) {
+func walkthroughService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (*walkthrough.Service, func() error, error) {
 	noop := func() error { return nil }
 	c := cfg.Walkthrough
 	if !c.Enabled {
@@ -32,7 +32,8 @@ func walkthroughService(ctx context.Context, cfg config.Config) (*walkthrough.Se
 	if err != nil {
 		return fail("model generation settings are invalid")
 	}
-	client, err := githubclient.NewPublic(cfg.PublicToken, githubclient.WithUserAgent("gittok-walkthrough"))
+	opts = append([]githubclient.Option{githubclient.WithUserAgent("gittok-walkthrough")}, opts...)
+	client, err := githubclient.NewPublic(cfg.PublicToken, opts...)
 	if err != nil {
 		return fail("walkthrough public GitHub credential rejected")
 	}
