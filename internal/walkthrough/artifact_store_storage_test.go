@@ -43,7 +43,7 @@ func TestArtifactStorePutReadAndExplicitDetachDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	accepted, err := s.Read(ref, descriptor)
-	if err != nil || accepted.ID() == "" {
+	if err != nil || accepted.Accepted.ID() == "" {
 		t.Fatalf("read: %v", err)
 	}
 	if err := s.Put(lease, data, ref, descriptor); !errors.Is(err, errArtifactStoreLease) {
@@ -62,7 +62,7 @@ func TestArtifactStorePutReadAndExplicitDetachDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if restored, err := reopened.Read(ref, descriptor); err != nil || restored.ID() != accepted.ID() {
+	if restored, err := reopened.Read(ref, descriptor); err != nil || restored.Accepted.ID() != accepted.Accepted.ID() {
 		t.Fatalf("restart read: %v", err)
 	}
 	wrong := ref
@@ -71,7 +71,7 @@ func TestArtifactStorePutReadAndExplicitDetachDeletion(t *testing.T) {
 		t.Fatal("untrusted reference restored")
 	}
 	// Expiry never deletes bytes or renews acceptance/metadata timestamps.
-	reopened.now = func() time.Time { return accepted.capsule.acceptedAt.Add(2 * time.Hour) }
+	reopened.now = func() time.Time { return accepted.Accepted.capsule.acceptedAt.Add(2 * time.Hour) }
 	if _, err := reopened.Read(ref, descriptor); err == nil {
 		t.Fatal("expired artifact read")
 	}
@@ -207,7 +207,7 @@ func TestArtifactStoreCapacityAtEveryWritePhaseAndCallerCopy(t *testing.T) {
 		t.Fatal("missing phase coverage")
 	}
 	restored, err := s.Read(ref, descriptor)
-	if err != nil || restored.ID() == "" {
+	if err != nil || restored.Accepted.ID() == "" {
 		t.Fatalf("caller data remained aliased: %v", err)
 	}
 	if bytes.Equal(original, data) {

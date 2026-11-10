@@ -86,15 +86,15 @@ func TestArtifactCompactQuotesPreserveExactAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, _ := json.Marshal(restored.capsule.inputs)
-			if !bytes.Equal(got, original) || restored.ID() != a.ID() || !reflect.DeepEqual(restored.Sections(), a.Sections()) {
+			got, _ := json.Marshal(restored.Accepted.capsule.inputs)
+			if !bytes.Equal(got, original) || restored.Accepted.ID() != a.ID() || !reflect.DeepEqual(restored.Accepted.Sections(), a.Sections()) {
 				t.Fatal("compact storage changed quote, reviewed inputs, visual or story ID")
 			}
 			unchanged, _ := json.Marshal(a.capsule.inputs)
 			if !bytes.Equal(unchanged, original) {
 				t.Fatal("encoding mutated public acceptance capsule")
 			}
-			again, againRef, err := encodeAcceptedArtifact(restored, options)
+			again, againRef, err := encodeAcceptedArtifact(restored.Accepted, options)
 			if err != nil || !bytes.Equal(again, encoded) || againRef != ref {
 				t.Fatal("compact encoding is not deterministic", err)
 			}
@@ -126,7 +126,7 @@ func TestArtifactCompactEncodingRemovesRepeatedQuoteBytes(t *testing.T) {
 		t.Fatalf("compact envelope did not remove repeated quote bytes: envelope=%d full inputs=%d", len(encoded), len(full))
 	}
 	restored, err := restoreAcceptedArtifact(encoded, ref, options.Descriptor, a.capsule.acceptedAt)
-	if err != nil || restored.ID() != a.ID() {
+	if err != nil || restored.Accepted.ID() != a.ID() {
 		t.Fatal("size reduction changed acceptance", err)
 	}
 	t.Logf("compact complete envelope %d bytes; original full captured inputs %d bytes", len(encoded), len(full))
@@ -215,8 +215,8 @@ func TestArtifactCompactRejectsLegacySchemaAndNonIntegerEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if artifactSchemaVersion != 2 {
-		t.Fatal("schema-1 full-quote encoding must have an explicit schema-2 successor")
+	if artifactSchemaVersion != 3 {
+		t.Fatal("schema-1 full-quote encoding must have an explicit versioned successor")
 	}
 	var rawEnvelope struct {
 		Version int             `json:"version"`

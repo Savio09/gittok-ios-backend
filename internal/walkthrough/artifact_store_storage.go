@@ -427,22 +427,22 @@ func (s *artifactStore) verifyWrittenArtifact(name string, written os.FileInfo, 
 
 // Read accepts only a reference selected by a committed ready attachment. It
 // neither locates compatible artifacts nor establishes caller/public visibility.
-func (s *artifactStore) Read(ref artifactReference, descriptor contentIdentityDescriptor) (Accepted, error) {
+func (s *artifactStore) Read(ref artifactReference, descriptor contentIdentityDescriptor) (restoredArtifact, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkLocked(); err != nil {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	if !validArtifactID(ref.Publication.ArtifactID) {
-		return Accepted{}, errArtifact
+		return restoredArtifact{}, errArtifact
 	}
 	name := ref.Publication.ArtifactID + ".json"
 	file, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return Accepted{}, errArtifactStoreMissing
+		return restoredArtifact{}, errArtifactStoreMissing
 	}
 	if err != nil {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	closed := false
 	defer func() {
@@ -452,23 +452,23 @@ func (s *artifactStore) Read(ref artifactReference, descriptor contentIdentityDe
 	}()
 	info, err := privateArtifactFile(file)
 	if err != nil || info.Size() < 0 || info.Size() > maxArtifactEncodedBytes {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	if s.sameStoredInode(name, info, info.Size()) != nil {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxArtifactEncodedBytes+1))
 	if err != nil || int64(len(data)) != info.Size() || len(data) > maxArtifactEncodedBytes {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	after, err := privateArtifactFile(file)
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || s.sameStoredInode(name, info, info.Size()) != nil {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	err = file.Close()
 	closed = true
 	if err != nil || s.checkLocked() != nil {
-		return Accepted{}, s.poison()
+		return restoredArtifact{}, s.poison()
 	}
 	return restoreAcceptedArtifact(data, ref, descriptor, s.now())
 }

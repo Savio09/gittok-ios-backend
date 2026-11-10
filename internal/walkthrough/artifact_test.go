@@ -33,10 +33,10 @@ func TestArtifactRoundTripUsesAcceptanceAndExplicitAbsentAnalysis(t *testing.T) 
 		t.Fatal("absence or execution status is implicit")
 	}
 	restored, err := restoreAcceptedArtifact(encoded, ref, options.Descriptor, a.capsule.acceptedAt.Add(time.Second))
-	if err != nil || restored.ID() != a.ID() || !reflect.DeepEqual(restored.Sections(), a.Sections()) {
+	if err != nil || restored.Accepted.ID() != a.ID() || !reflect.DeepEqual(restored.Accepted.Sections(), a.Sections()) {
 		t.Fatalf("round trip: %v", err)
 	}
-	again, againRef, err := encodeAcceptedArtifact(restored, options)
+	again, againRef, err := encodeAcceptedArtifact(restored.Accepted, options)
 	if err != nil || !bytes.Equal(encoded, again) || ref != againRef {
 		t.Fatalf("restore changed historical acceptance: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestArtifactObservedProvenanceRoundTripAndGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := a.capsule.inputs.Bundle.provenance
-	if !reflect.DeepEqual(restored.capsule.inputs.Bundle.provenance, original) {
+	if !reflect.DeepEqual(restored.Accepted.capsule.inputs.Bundle.provenance, original) {
 		t.Fatal("source provenance changed during restore")
 	}
 	b.provenance.Repo.Metadata["description"] = githubclient.MetadataField{Value: "mutated"}
