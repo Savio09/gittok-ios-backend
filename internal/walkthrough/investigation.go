@@ -33,22 +33,24 @@ type PublicGitHub interface {
 // Investigation owns one absolute deadline and cumulative quotas. It is used by
 // a single job worker; all tool calls, including follow-ups, use this same owner.
 type Investigation struct {
-	github     PublicGitHub
-	ctx        context.Context
-	cancel     context.CancelFunc
-	limits     analysis.Limits
-	repo       githubclient.Repo
-	tree       githubclient.FileTree
-	bundle     Bundle
-	eligible   map[string]bool
-	sourceIDs  map[string]string
-	components map[string]bool
-	attempted  map[string]bool
-	read       map[string]EvidenceFile
-	used       int
-	verified   bool
-	listed     bool
-	outcome    analysis.Outcome
+	github         PublicGitHub
+	ctx            context.Context
+	cancel         context.CancelFunc
+	limits         analysis.Limits
+	repo           githubclient.Repo
+	repoObservedAt time.Time
+	originalSizes  map[string]int
+	tree           githubclient.FileTree
+	bundle         Bundle
+	eligible       map[string]bool
+	sourceIDs      map[string]string
+	components     map[string]bool
+	attempted      map[string]bool
+	read           map[string]EvidenceFile
+	used           int
+	verified       bool
+	listed         bool
+	outcome        analysis.Outcome
 }
 
 func BeginInvestigation(parent context.Context, github PublicGitHub, owner, name string, limits analysis.Limits) (*Investigation, error) {
@@ -75,7 +77,9 @@ func beginInvestigation(parent context.Context, github PublicGitHub, owner, name
 	if !r.Public || r.ID <= 0 || !preview.ValidIdentity(r.Owner, r.Name) || r.DefaultBranch == "" {
 		return fail(ErrSourceUnavailable)
 	}
-	s.repo = r
+	s.repoObservedAt = time.Now().UTC()
+	s.repo = copyArtifactRepo(r)
+	s.originalSizes = make(map[string]int)
 	commit, err := github.ResolveRef(s.ctx, r.Owner, r.Name, r.DefaultBranch)
 	if err != nil {
 		return fail(err)
@@ -117,6 +121,7 @@ func (s *Investigation) loadListing() error {
 		s.outcome = analysis.OutcomePartial
 		return err
 	}
+	s.tree.Entries = append([]githubclient.TreeEntry(nil), s.tree.Entries...)
 	s.listed = true
 	if s.tree.Truncated || s.tree.DepthLimited {
 		s.note("The bounded listing does not cover every repository path.")
@@ -290,6 +295,7 @@ func (s *Investigation) readSource(p string, maxBytes int) (EvidenceFile, error)
 		return EvidenceFile{}, err
 	}
 	s.read[p] = e
+	s.originalSizes[p] = f.Size
 	return e, nil
 }
 
@@ -351,6 +357,7 @@ func (s *Investigation) Snapshot() Bundle {
 			b.Files = append(b.Files, f)
 		}
 	}
+	b.provenance = s.sourceProvenance(b)
 	return b
 }
 
@@ -358,6 +365,7 @@ func (s *Investigation) withhold() {
 	s.outcome = analysis.OutcomeIdentityWithheld
 	s.verified = false
 	s.read = map[string]EvidenceFile{}
+	s.originalSizes = map[string]int{}
 	s.eligible = map[string]bool{}
 	s.sourceIDs = map[string]string{}
 }

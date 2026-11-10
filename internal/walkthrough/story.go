@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
@@ -26,6 +27,11 @@ func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
 	if !review.Accepted || !validText(review.Reason, 1600, false) || len(review.Decisions) > maxStatements {
 		return Accepted{}, errors.New("walkthrough: whole-story review required")
 	}
+	// Bound the input first, then use owned copies for the remaining gates and
+	// rendering. As with other slice-taking APIs, concurrent caller mutation
+	// during Accept is unsupported.
+	inputs := copyAcceptanceInputs(bundle, draft, review)
+	bundle, draft, review = inputs.Bundle, inputs.Draft, inputs.Review
 	statements := make(map[string]Statement, len(draft.Statements))
 	for _, statement := range draft.Statements {
 		statements[statement.ID] = statement
@@ -93,7 +99,7 @@ func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
 		Identity Identity
 		Sections []apimodel.Section
 	}{bundle.Identity, sections})
-	return Accepted{id: id, identity: bundle.Identity, sections: sections}, nil
+	return Accepted{id: id, identity: bundle.Identity, sections: sections, capsule: &acceptanceCapsule{inputs: inputs, acceptedAt: time.Now().UTC()}}, nil
 }
 
 func renderClaim(identity Identity, statement Statement, files map[string]EvidenceFile) apimodel.Claim {
