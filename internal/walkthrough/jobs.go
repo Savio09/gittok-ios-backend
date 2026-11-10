@@ -35,12 +35,13 @@ type Runner interface {
 type ServiceConfig struct {
 	// RequireIdentity is enabled by the production HTTP composition. Internal offline
 	// analysis fixtures may omit it; anonymous receipts can never enter a protected service.
-	RequireIdentity bool
-	AdmissionLimits AdmissionLimits
-	Limits          analysis.Limits
-	JournalPath     string
-	MaxJobs         int
-	TTL             time.Duration
+	RequireIdentity  bool
+	AdmissionLimits  AdmissionLimits
+	VisibilityLimits githubclient.VisibilityLimits
+	Limits           analysis.Limits
+	JournalPath      string
+	MaxJobs          int
+	TTL              time.Duration
 }
 type Job struct {
 	ID          string                `json:"id"`
@@ -52,32 +53,39 @@ type Job struct {
 }
 type jobRecord struct {
 	Job
-	Identity        Identity  `json:"identity"`
-	OwnerID         string    `json:"owner_id,omitempty"`
-	Created         time.Time `json:"created"`
-	Completed       time.Time `json:"completed,omitempty"`
-	key             string
-	session         *Investigation
-	reusable        bool
-	visibilityEpoch uint64
-	admissionTarget string
+	Identity         Identity  `json:"identity"`
+	OwnerID          string    `json:"owner_id,omitempty"`
+	Created          time.Time `json:"created"`
+	Completed        time.Time `json:"completed,omitempty"`
+	key              string
+	session          *Investigation
+	reusable         bool
+	visibilityEpoch  uint64
+	admissionTarget  string
+	executionPending bool
+	executionRunning bool
+}
+type visibilityChecker interface {
+	Acquire(context.Context, githubclient.VisibilityIdentity) (*githubclient.VisibilityPermit, error)
+	Close()
 }
 type Service struct {
-	mu        sync.Mutex
-	github    PublicGitHub
-	runner    Runner
-	cfg       ServiceConfig
-	journal   *jobJournal
-	records   map[string]*jobRecord
-	keys      map[string]string
-	queue     chan string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	pending   int
-	admission *admissionPolicy
-	closed    bool
-	broken    bool
+	mu         sync.Mutex
+	github     PublicGitHub
+	runner     Runner
+	cfg        ServiceConfig
+	journal    *jobJournal
+	records    map[string]*jobRecord
+	keys       map[string]string
+	queue      chan string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	pending    int
+	admission  *admissionPolicy
+	visibility visibilityChecker
+	closed     bool
+	broken     bool
 }
 
 func NewService(g PublicGitHub, runner Runner, cfg ServiceConfig) (*Service, error) {
@@ -101,12 +109,25 @@ func NewService(g PublicGitHub, runner Runner, cfg ServiceConfig) (*Service, err
 			return nil, err
 		}
 	}
+	if cfg.VisibilityLimits == (githubclient.VisibilityLimits{}) {
+		cfg.VisibilityLimits = githubclient.DefaultVisibilityLimits()
+	}
+	if err := cfg.VisibilityLimits.Validate(); err != nil {
+		return nil, err
+	}
 	journal, records, err := openJobJournal(cfg.JournalPath, cfg.MaxJobs)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{admission: policy, github: g, runner: runner, cfg: cfg, journal: journal, records: records, keys: map[string]string{}, queue: make(chan string, cfg.MaxJobs), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	visibility, err := githubclient.NewVisibilityGate(ctx, g, cfg.VisibilityLimits, s.invalidateRepository)
+	if err != nil {
+		cancel()
+		journal.close()
+		return nil, err
+	}
+	s.visibility = visibility
 	// Bodies and target sessions are intentionally ephemeral. Restart never
 	// replays work that may have charged the provider.
 	for _, r := range records {
@@ -157,6 +178,56 @@ func (s *Service) persistLocked() error {
 func (s *Service) retainsFailure(r *jobRecord) bool {
 	return s.admission != nil && r.State == "failed" && s.admission.now().Before(r.Completed.Add(s.admission.limits.FailureCooldown))
 }
+func holdsExecution(r *jobRecord) bool { return r.executionPending || r.executionRunning }
+
+// invalidateRepository runs under the visibility gate, then the service lock.
+// Only control state is persisted here; ledger outcomes remain worker-owned.
+func (s *Service) invalidateRepository(repoID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.broken {
+		return ErrJobUnavailable
+	}
+	changed := false
+	for _, r := range s.records {
+		if r.Identity.RepoID != repoID {
+			continue
+		}
+		changed = true
+		r.visibilityEpoch++
+		r.Preview = nil
+		r.reusable = false
+		if s.keys[r.key] == r.ID {
+			delete(s.keys, r.key)
+		}
+		if r.State == "ready" || activeState(r.State) {
+			if activeState(r.State) {
+				r.Completed = time.Now().UTC()
+			}
+			r.State = "unavailable"
+			r.Stage = ""
+			r.PollAfterMS = 0
+			r.Message = visibilityMessage
+		}
+		if r.session != nil {
+			r.session.Close()
+		}
+		// Pending/running reservations stay held until the worker skips or exits.
+	}
+	if changed {
+		return s.persistLocked()
+	}
+	return nil
+}
+func (s *Service) releaseTargetLocked(r *jobRecord, failed bool) {
+	if r.admissionTarget == "" {
+		return
+	}
+	if s.admission != nil {
+		s.admission.finishAt(r.admissionTarget, failed, r.Completed)
+	}
+	r.admissionTarget = ""
+}
 func (s *Service) expireLocked() error {
 	changed := false
 	for id, r := range s.records {
@@ -164,7 +235,7 @@ func (s *Service) expireLocked() error {
 		if completed.IsZero() {
 			completed = r.Created
 		}
-		if !activeState(r.State) && !s.retainsFailure(r) && time.Since(completed) > s.cfg.TTL {
+		if !activeState(r.State) && !holdsExecution(r) && !s.retainsFailure(r) && time.Since(completed) > s.cfg.TTL {
 			delete(s.records, id)
 			changed = true
 			if s.keys[r.key] == id {
@@ -207,7 +278,8 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 	if s.admission != nil {
 		active, globalActive := 0, 0
 		for _, record := range s.records {
-			if s.retainsFailure(record) {
+			retainedFailure := s.retainsFailure(record)
+			if retainedFailure {
 				// Known canonical slugs can be rejected before another probe. Unknown
 				// aliases remain rate-bounded and are checked after identity resolution.
 				if admissionTarget(record.Identity.Owner, record.Identity.Name) == target {
@@ -217,8 +289,10 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 				}
 				globalActive++
 			}
-			if activeState(record.State) {
-				globalActive++
+			if activeState(record.State) || holdsExecution(record) {
+				if !retainedFailure {
+					globalActive++
+				}
 				if record.OwnerID == principal.ID {
 					active++
 				}
@@ -315,7 +389,7 @@ func (s *Service) admit(caller context.Context, inv *Investigation, target *stri
 	if len(s.records) >= s.cfg.MaxJobs {
 		var oldest *jobRecord
 		for _, r := range s.records {
-			if !activeState(r.State) && !s.retainsFailure(r) && (oldest == nil || r.Created.Before(oldest.Created)) {
+			if !activeState(r.State) && !holdsExecution(r) && !s.retainsFailure(r) && (oldest == nil || r.Created.Before(oldest.Created)) {
 				oldest = r
 			}
 		}
@@ -343,6 +417,7 @@ func (s *Service) admit(caller context.Context, inv *Investigation, target *stri
 	id := hex.EncodeToString(raw[:])
 	r := &jobRecord{Job: Job{ID: id, State: "queued", PollAfterMS: 1000}, Identity: inv.Snapshot().Identity, OwnerID: principal.ID, Created: time.Now().UTC(), key: key, session: inv}
 	r.admissionTarget = *target
+	r.executionPending = true
 	s.records[id] = r
 	s.keys[key] = id
 	if err := s.persistLocked(); err != nil {
@@ -374,61 +449,77 @@ func (s *Service) Get(ctx context.Context, id string) (Job, error) {
 	}
 	r := s.records[id]
 	principal, authenticated := auth.FromContext(ctx)
-	if r == nil || s.closed || s.broken || r.OwnerID != principal.ID || (s.cfg.RequireIdentity && (!authenticated || r.OwnerID == "")) {
+	if r == nil || r.OwnerID != principal.ID || (s.cfg.RequireIdentity && (!authenticated || r.OwnerID == "")) {
 		s.mu.Unlock()
 		return Job{}, ErrJobUnavailable
 	}
-	j := cloneJob(r.Job)
-	identity := r.Identity
-	epoch := r.visibilityEpoch
-	s.mu.Unlock()
-	if j.State != "ready" {
+	if r.State != "ready" {
+		j := cloneJob(r.Job)
+		s.mu.Unlock()
 		return j, nil
 	}
-	// Current visibility is checked before every response containing source
-	// prose. A job identifier is an opaque receipt, not an access credential.
-	gate, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	gate = githubclient.NewRequestBudget(4, 1<<20).Context(gate)
-	repo, err := s.github.GetRepo(gate, identity.Owner, identity.Name)
-	// A disconnected poller does not change a completed job or its cache.
+	identity, epoch := r.Identity, r.visibilityEpoch
+	s.mu.Unlock()
+	// All source-bearing receipt paths, including POST cache reuse, enter this
+	// current-visibility gate. Only overlapping probes share service-owned work.
+	permit, err := s.visibility.Acquire(ctx, githubclient.VisibilityIdentity{RepoID: identity.RepoID, Owner: identity.Owner, Name: identity.Name})
 	if callerErr := ctx.Err(); callerErr != nil {
+		if permit != nil {
+			permit.Close()
+		}
 		return Job{}, callerErr
 	}
-	identityFailed := err == nil && (!repo.Public || repo.ID != identity.RepoID || repo.Owner != identity.Owner || repo.Name != identity.Name)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.broken {
-		return Job{}, ErrJobUnavailable
-	}
-	if expireErr := s.expireLocked(); expireErr != nil {
-		return Job{}, expireErr
-	}
-	current := s.records[id]
-	if current != r {
-		return Job{}, ErrJobUnavailable
-	}
-	if err != nil || gate.Err() != nil || identityFailed {
-		// Every failed gate fences older public checks. A transport failure
-		// withholds this response but retains accepted content for a fresh gate;
-		// a concrete identity/visibility or credential failure clears it.
-		current.visibilityEpoch++
-		if identityFailed || errors.Is(err, githubclient.ErrCredentialPolicy) {
-			current.State = "unavailable"
-			current.Preview = nil
-			current.PollAfterMS = 0
-			current.Message = visibilityMessage
-			current.reusable = false
-			if persistErr := s.persistLocked(); persistErr != nil {
-				return Job{}, persistErr
-			}
+	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.broken {
+			return Job{}, ErrJobUnavailable
 		}
+		if expireErr := s.expireLocked(); expireErr != nil {
+			return Job{}, expireErr
+		}
+		current := s.records[id]
+		if current != r {
+			return Job{}, ErrJobUnavailable
+		}
+		// Shared identity epochs fence other receipts; this local epoch also fences
+		// any older publication work on the current receipt.
+		current.visibilityEpoch++
+
 		return hiddenJob(id), nil
 	}
-	if current.visibilityEpoch != epoch || current.State != "ready" || current.Preview == nil {
+	defer permit.Close()
+	var result Job
+	// Gate before service is the sole nested lock order. Publication performs
+	// only bounded local validation and a clone, without journal/network I/O.
+	err = permit.Publish(func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		current := s.records[id]
+		if s.closed || s.broken || current != r || current.OwnerID != principal.ID {
+			return ErrJobUnavailable
+		}
+		completed := current.Completed
+		if completed.IsZero() {
+			completed = current.Created
+		}
+		if time.Since(completed) > s.cfg.TTL {
+			return ErrJobUnavailable
+		}
+		if current.visibilityEpoch != epoch || current.State != "ready" || current.Preview == nil {
+			result = hiddenJob(id)
+			return nil
+		}
+		result = cloneJob(current.Job)
+		return nil
+	})
+	if errors.Is(err, githubclient.ErrVisibilitySuperseded) {
 		return hiddenJob(id), nil
 	}
-	return cloneJob(current.Job), nil
+	return result, err
 }
 
 const visibilityMessage = "The repository could not be verified as publicly available."
@@ -457,7 +548,19 @@ func (s *Service) work() {
 func (s *Service) execute(id string) {
 	s.mu.Lock()
 	r := s.records[id]
-	if r == nil || s.closed || s.broken || r.State != "queued" {
+	if r == nil {
+		s.mu.Unlock()
+		return
+	}
+	if s.closed || s.broken || r.State != "queued" {
+		if r.executionPending && !r.executionRunning {
+			r.executionPending = false
+			if r.session != nil {
+				r.session.Close()
+				r.session = nil
+			}
+			s.releaseTargetLocked(r, false)
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -471,21 +574,33 @@ func (s *Service) execute(id string) {
 		r.Completed = time.Now().UTC()
 		r.Message = "A recent walkthrough for this repository failed. Try again after the cooldown."
 		r.session = nil
-		s.admission.finish(r.admissionTarget, false)
+		r.executionPending = false
+		s.releaseTargetLocked(r, false)
 		_ = s.persistLocked()
 		s.mu.Unlock()
 		inv.Close()
 		log.Printf("gittok: walkthrough job=%s state=cancelled code=target_cooldown", id)
 		return
 	}
+	r.executionPending = false
+	r.executionRunning = true
 	r.State = "reading"
 	if err := s.persistLocked(); err != nil {
+		r.executionRunning = false
+		s.releaseTargetLocked(r, false)
 		s.mu.Unlock()
 		inv.Close()
 		return
 	}
 	s.mu.Unlock()
-	defer inv.Close()
+	defer func() {
+		inv.Close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r.executionRunning = false
+		r.session = nil
+		s.releaseTargetLocked(r, r.State == "failed")
+	}()
 	stage := func(state string) {
 		if state != "reading" && state != "writing" && state != "reviewing" {
 			return
@@ -526,9 +641,7 @@ func (s *Service) execute(id string) {
 		r.State = "ready"
 		r.reusable = inv.Outcome().Cacheable() && inv.Snapshot().Complete
 	}
-	if s.admission != nil && r.admissionTarget != "" {
-		s.admission.finishAt(r.admissionTarget, r.State == "failed", r.Completed)
-	}
+
 	code := "accepted"
 	if r.State != "ready" {
 		code = "generation_failed"
@@ -591,13 +704,19 @@ func (s *Service) Close() error {
 			r.Preview = nil
 			r.PollAfterMS = 0
 			r.Completed = time.Now().UTC()
-			if r.session != nil {
-				r.session.Close()
-			}
+		}
+		if r.session != nil {
+			r.session.Close()
+		}
+		if r.executionPending && !r.executionRunning {
+			r.executionPending = false
+			r.session = nil
+			s.releaseTargetLocked(r, false)
 		}
 	}
 	err := s.persistLocked()
 	s.mu.Unlock()
+	s.visibility.Close()
 	<-s.done
 	closeErr := s.journal.close()
 	if err != nil {
