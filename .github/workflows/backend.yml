@@ -1,0 +1,103 @@
+name: Backend checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ios_ref:
+        description: iOS ref for coordinated contract validation
+        required: false
+        default: main
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Full commit pins; https://docs.github.com/en/actions/reference/security/secure-use
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify offline application behavior
+        id: checks
+        run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/backend-checks.log"
+      - name: Install pinned security tools
+        id: tools
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+      - name: Check reachable dependency vulnerabilities
+        id: vulnerabilities
+        run: govulncheck ./... 2>&1 | tee "$RUNNER_TEMP/backend-vulnerabilities.log"
+      - name: Check source history for secrets
+        id: secrets
+        run: gitleaks git --redact --no-banner --log-opts=HEAD 2>&1 | tee "$RUNNER_TEMP/backend-secrets.log"
+      - name: Record outcomes including skipped checks
+        if: always()
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+          TOOLS: ${{ steps.tools.outcome }}
+          VULNERABILITIES: ${{ steps.vulnerabilities.outcome }}
+          SECRETS: ${{ steps.secrets.outcome }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          Path(os.environ['RUNNER_TEMP'], 'backend-status.json').write_text(
+              json.dumps({k: os.environ[k] for k in ('CHECKS', 'TOOLS', 'VULNERABILITIES', 'SECRETS')}, indent=2))
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: backend-check-results
+          path: |
+            ${{ runner.temp }}/backend-*.log
+            ${{ runner.temp }}/backend-status.json
+          retention-days: 7
+  client-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Savio09/gittok-ui-ios
+          ref: ${{ inputs.ios_ref || 'main' }}
+          path: .contract/ios
+          persist-credentials: false
+      - name: Compare candidate output to selected client fixtures
+        id: contract
+        run: |
+          git -C .contract/ios rev-parse HEAD > "$RUNNER_TEMP/backend-contract-revision.log"
+          python3 scripts/check-ios-contract.py --ios .contract/ios 2>&1 | tee "$RUNNER_TEMP/backend-contract.log"
+      - name: Record contract result
+        if: always()
+        env:
+          CONTRACT: ${{ steps.contract.outcome }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          Path(os.environ['RUNNER_TEMP'], 'backend-contract-status.json').write_text(json.dumps({'contract': os.environ['CONTRACT']}))
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: backend-client-contract
+          path: ${{ runner.temp }}/backend-contract*
+          retention-days: 7
