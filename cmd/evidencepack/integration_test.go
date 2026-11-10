@@ -44,7 +44,7 @@ func (m *mockGitHub) server(t *testing.T) *httptest.Server {
 
 	mux.HandleFunc("/repos/o/r", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"name": "r", "full_name": "o/r",
+			"id": 12, "private": false, "name": "r", "full_name": "o/r",
 			"owner":          map[string]any{"login": "o"},
 			"language":       m.language,
 			"default_branch": m.defaultBranch,
@@ -104,7 +104,7 @@ func TestAnalyzeBackendWithProvenanceAndNoReadme(t *testing.T) {
 			"cmd/api/main.go": "package main\nimport \"net/http\"\nfunc main() { http.ListenAndServe(\":80\", nil) }\n",
 		},
 	}
-	c := githubclient.New("t", githubclient.WithBaseURL(m.server(t).URL))
+	c := githubclient.New("", githubclient.WithBaseURL(m.server(t).URL))
 
 	a, err := analyze(context.Background(), c, "o", "r")
 	if err != nil {
@@ -136,7 +136,7 @@ func TestAnalyzeDegradesWhenDecisiveSourceUnfetched(t *testing.T) {
 		files:   map[string]string{"go.mod": "module example.com/api\n"},
 		missing: map[string]bool{"cmd/api/main.go": true}, // fetch fails
 	}
-	c := githubclient.New("t", githubclient.WithBaseURL(m.server(t).URL))
+	c := githubclient.New("", githubclient.WithBaseURL(m.server(t).URL))
 
 	a, err := analyze(context.Background(), c, "o", "r")
 	if err != nil {
@@ -154,7 +154,7 @@ func TestAnalyzeTruncatedTreeDoesNotAssertAbsence(t *testing.T) {
 		truncated: true,
 		files:     map[string]string{"go.mod": "module example.com/calc\n"},
 	}
-	c := githubclient.New("t", githubclient.WithBaseURL(m.server(t).URL))
+	c := githubclient.New("", githubclient.WithBaseURL(m.server(t).URL))
 
 	a, err := analyze(context.Background(), c, "o", "r")
 	if err != nil {
@@ -184,7 +184,7 @@ func TestAnalyzeCancellationOnFinalContentsRequest(t *testing.T) {
 				defaultBranch: "main", language: "Go", entries: c.entries, files: c.files,
 				block: map[string]bool{c.last: true}, arrived: make(chan string, 8),
 			}
-			cl := githubclient.New("t", githubclient.WithBaseURL(m.server(t).URL), githubclient.WithMaxRetries(0))
+			cl := githubclient.New("", githubclient.WithBaseURL(m.server(t).URL), githubclient.WithMaxRetries(0))
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -216,7 +216,7 @@ func TestAnalyzeRenderedPackCarriesWitnesses(t *testing.T) {
 			"cmd/api/main.go": "package main\nimport \"net/http\"\nfunc main() { http.ListenAndServe(\":80\", nil) }\n",
 		},
 	}
-	c := githubclient.New("t", githubclient.WithBaseURL(m.server(t).URL))
+	c := githubclient.New("", githubclient.WithBaseURL(m.server(t).URL))
 	a, err := analyze(context.Background(), c, "o", "r")
 	if err != nil {
 		t.Fatal(err)
