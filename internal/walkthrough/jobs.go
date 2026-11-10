@@ -169,9 +169,20 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 	s.pending++
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.pending--; s.mu.Unlock() }()
-	inv, err := beginInvestigation(s.ctx, s.github, owner, name, s.cfg.Limits, false)
+	// Until admission, a disconnected caller owns no background job. The
+	// probe must stop for either caller cancellation or service shutdown.
+	probeCtx, cancelProbe := context.WithCancel(s.ctx)
+	stopCaller := context.AfterFunc(caller, cancelProbe)
+	defer stopCaller()
+	inv, err := beginInvestigation(probeCtx, s.github, owner, name, s.cfg.Limits, false)
 	if err != nil {
+		cancelProbe()
 		return Job{}, err
+	}
+	cancelInvestigation := inv.cancel
+	inv.cancel = func() {
+		cancelInvestigation()
+		cancelProbe()
 	}
 	keep := false
 	defer func() {
@@ -179,7 +190,10 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 			inv.Close()
 		}
 	}()
-	job, created, err := s.admit(inv)
+	// Detach before transferring ownership; admit rechecks the caller under
+	// its lock. Cancellation after admission must not destroy accepted work.
+	stopCaller()
+	job, created, err := s.admit(caller, inv)
 	keep = created
 	if err == nil && job.State == "ready" {
 		return s.Get(caller, job.ID)
@@ -189,9 +203,12 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 
 // admit holds the registry lock only for state changes. Cached source still
 // passes Get's fresh visibility gate after this lock has been released.
-func (s *Service) admit(inv *Investigation) (Job, bool, error) {
+func (s *Service) admit(caller context.Context, inv *Investigation) (Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := caller.Err(); err != nil {
+		return Job{}, false, err
+	}
 	if s.closed || s.broken {
 		return Job{}, false, ErrJobUnavailable
 	}
