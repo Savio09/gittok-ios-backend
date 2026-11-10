@@ -1,6 +1,8 @@
 package walkthrough
 
 import (
+	"time"
+
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	"github.com/Savio09/gittok-ios-backend/internal/crawler"
@@ -26,8 +28,8 @@ func composePreview(a Accepted, source *analysis.SourceSnapshot) (apimodel.RepoP
 	id := a.Identity()
 	disposition := compositionMetadataOnly
 	var input preview.Input
-	if source != nil && a.capsule != nil && !a.capsule.acceptedAt.IsZero() && source.Identity() == (analysis.SourceIdentity{RepoID: id.RepoID, Owner: id.Owner, Name: id.Name, Commit: id.Commit}) {
-		if in, err := source.PreviewInput(); err == nil && !in.CapturedAt.IsZero() && !in.MetadataObservedAt.IsZero() && !in.CapturedAt.After(a.capsule.acceptedAt) && !in.MetadataObservedAt.After(a.capsule.acceptedAt) {
+	if source != nil && a.capsule != nil {
+		if in, err := selectedPreviewInput(source, id, a.capsule.acceptedAt); err == nil {
 			input, disposition = in, compositionMatchedSource
 		}
 	}
@@ -36,6 +38,12 @@ func composePreview(a Accepted, source *analysis.SourceSnapshot) (apimodel.RepoP
 			input, disposition = in, compositionLimitedStorySource
 		}
 	}
+	return attachNarrative(composeFrame(id, input, disposition), a.Sections()), disposition
+}
+
+// composeFrame builds deterministic source context independently of narrative
+// acceptance. Its inputs have already passed the caller's eligibility gates.
+func composeFrame(id Identity, input preview.Input, disposition compositionDisposition) apimodel.RepoPreview {
 	slug := id.Owner + "/" + id.Name
 	p := apimodel.RepoPreview{ID: slug, GitHubID: id.RepoID, Owner: id.Owner, Name: id.Name, Slug: slug, GitHubURL: "https://github.com/" + slug, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted}
 	context := &apimodel.SourceContext{Scope: apimodel.SourceScopeMetadata, Commit: id.Commit, Sections: []apimodel.Section{{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: "Source analysis is unavailable for this walkthrough.", EvidenceMode: apimodel.NotExecuted}}}
@@ -58,7 +66,15 @@ func composePreview(a Accepted, source *analysis.SourceSnapshot) (apimodel.RepoP
 			}
 		}
 	}
-	p.SourceContext, p.Presentation, p.Sections = context, "walkthrough", a.Sections()
+	p.SourceContext, p.Presentation, p.Sections = context, "walkthrough", nil
+	p.Description = ""
+	return p
+}
+
+// attachNarrative derives the duplicated card description by the same rule for
+// projection and accepted composition. It grants no acceptance authority.
+func attachNarrative(p apimodel.RepoPreview, sections []apimodel.Section) apimodel.RepoPreview {
+	p.Presentation, p.Sections = "walkthrough", sections
 	p.Description = ""
 	for _, section := range p.Sections {
 		if section.Kind == apimodel.SectionIdea {
@@ -69,7 +85,7 @@ func composePreview(a Accepted, source *analysis.SourceSnapshot) (apimodel.RepoP
 	if p.Description == "" && len(p.Sections) > 0 {
 		p.Description = p.Sections[0].Body
 	}
-	return p, disposition
+	return p
 }
 
 // sourceFromAccepted adapts the original bounded story acquisition, never a
@@ -84,10 +100,21 @@ func sourceFromAccepted(a Accepted) (preview.Input, error) {
 	if b.Identity != a.Identity() || p == nil || !p.Verified || !p.Listed {
 		return preview.Input{}, errArtifact
 	}
-	if _, err := validateBundle(b); err != nil {
+	return sourceFromBundle(b, a.capsule.acceptedAt)
+}
+
+// sourceFromBundle is a projection of sealed acquisition, including a normal
+// unverified pre-review bundle. It neither verifies identity nor mints Accepted
+// or a canonical SourceSnapshot. Final callers retain separate authorization.
+func sourceFromBundle(b Bundle, observedAt time.Time) (preview.Input, error) {
+	p := b.provenance
+	if observedAt.IsZero() || p == nil || !p.Listed {
 		return preview.Input{}, errArtifact
 	}
-	if err := validateSourceProvenance(p, b, a.capsule.acceptedAt, false); err != nil {
+	if _, err := validateBundle(b); err != nil {
+		return preview.Input{}, err
+	}
+	if err := validateSourceProvenance(p, b, observedAt, false); err != nil {
 		return preview.Input{}, err
 	}
 	fetched := githubclient.FetchedContents{}
@@ -108,4 +135,16 @@ func sourceFromAccepted(a Accepted) (preview.Input, error) {
 		}
 	}
 	return preview.Input{Repo: copyArtifactRepo(p.Repo), Inspection: crawler.NewInspection(p.Repo.Language, crawler.Revision{Ref: b.Identity.Commit, Resolved: true}, p.Tree, fetched), CapturedAt: b.CapturedAt, MetadataObservedAt: p.MetadataObservedAt, Coverage: coverage, Limitations: append([]string(nil), b.Limitations...)}, nil
+}
+
+// selectedPreviewInput preserves the exact selected observation and its times.
+func selectedPreviewInput(source *analysis.SourceSnapshot, id Identity, observedAt time.Time) (preview.Input, error) {
+	if source == nil || observedAt.IsZero() || source.Identity() != (analysis.SourceIdentity{RepoID: id.RepoID, Owner: id.Owner, Name: id.Name, Commit: id.Commit}) {
+		return preview.Input{}, errArtifact
+	}
+	input, err := source.PreviewInput()
+	if err != nil || input.CapturedAt.IsZero() || input.MetadataObservedAt.IsZero() || input.CapturedAt.After(observedAt) || input.MetadataObservedAt.After(observedAt) {
+		return preview.Input{}, errArtifact
+	}
+	return input, nil
 }
