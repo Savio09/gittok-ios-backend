@@ -20,6 +20,9 @@ import (
 
 // Snapshot is one captured repository.
 type Snapshot struct {
+	Version       int                        `json:"version,omitempty"`
+	RepoID        int64                      `json:"repo_id,omitempty"`
+	Visibility    string                     `json:"visibility,omitempty"`
 	Repo          string                     `json:"repo"`          // "owner/name"
 	SourceURL     string                     `json:"source_url"`    // the repository's page
 	CapturedAt    string                     `json:"captured_at"`   // UTC date of the capture
@@ -49,6 +52,8 @@ type Entry struct {
 	Path string `json:"p"`
 	Type string `json:"t"`
 	Size int    `json:"s,omitempty"`
+	Mode string `json:"m,omitempty"`
+	SHA  string `json:"sha,omitempty"`
 }
 
 // File is one read file, as the bounded fetch returned it.
@@ -67,6 +72,9 @@ func Load(file string) (Snapshot, error) {
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
 		return s, fmt.Errorf("%s: %w", file, err)
+	}
+	if s.Version != 0 && s.Version != 1 && s.Version != 2 {
+		return Snapshot{}, fmt.Errorf("unsupported capture version %d", s.Version)
 	}
 	return s, nil
 }
@@ -89,7 +97,7 @@ func (s Snapshot) FileTree() githubclient.FileTree {
 		t.Request = githubclient.TreeRequestPath(owner, name, s.ResolvedSHA)
 	}
 	for _, e := range s.Tree.Entries {
-		t.Entries = append(t.Entries, githubclient.TreeEntry{Path: e.Path, Type: e.Type, Size: e.Size})
+		t.Entries = append(t.Entries, githubclient.TreeEntry{Path: e.Path, Type: e.Type, Size: e.Size, Mode: e.Mode, SHA: e.SHA})
 	}
 	return t
 }
@@ -100,6 +108,21 @@ func (s Snapshot) FileTree() githubclient.FileTree {
 func (s Snapshot) Fetched(paths []string) githubclient.FetchedContents {
 	var out githubclient.FetchedContents
 	for _, p := range paths {
+		unsafe := false
+		found := false
+		for _, e := range s.Tree.Entries {
+			if e.Path == p {
+				found = true
+			}
+			if e.Path == p && (e.Type != "blob" || e.Mode == "120000" || e.Mode == "160000" || (s.Version >= 2 && e.Mode != "100644" && e.Mode != "100755")) {
+				unsafe = true
+				break
+			}
+		}
+		if unsafe || (s.Version >= 2 && !found) {
+			out.Skipped = append(out.Skipped, githubclient.SkippedFile{Path: p, Reason: "not a verified regular file in the captured Git tree"})
+			continue
+		}
 		if f, ok := s.Files[p]; ok {
 			out.Files = append(out.Files, githubclient.FileContent{Path: p, Content: f.Content, Size: f.Size, Truncated: f.Truncated})
 		} else if r, ok := s.Skipped[p]; ok {
