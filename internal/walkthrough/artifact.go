@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	artifactSchemaVersion   = 1
+	artifactSchemaVersion   = 2
 	maxArtifactEncodedBytes = 8 << 20
 	maxArtifactTTL          = 24 * time.Hour
 )
@@ -57,7 +57,7 @@ type artifactPayload struct {
 	ExpiresAt    time.Time                 `json:"expires_at"`
 	Reusable     bool                      `json:"reusable"`
 	StoryID      string                    `json:"story_id"`
-	Inputs       acceptanceInputs          `json:"inputs"`
+	Inputs       artifactInputs            `json:"inputs"`
 	Acquisition  artifactAcquisition       `json:"acquisition"`
 	SourceSHA256 string                    `json:"source_sha256"`
 	Analysis     artifactAnalysis          `json:"analysis"`
@@ -83,11 +83,19 @@ func encodeAcceptedArtifact(a Accepted, options artifactOptions) ([]byte, artifa
 		return nil, artifactReference{}, errArtifact
 	}
 	inputs := copyAcceptanceInputs(a.capsule.inputs.Bundle, a.capsule.inputs.Draft, a.capsule.inputs.Review)
+	rechecked, err := Accept(inputs.Bundle, inputs.Draft, inputs.Review)
+	if err != nil || rechecked.ID() != a.ID() {
+		return nil, artifactReference{}, errArtifact
+	}
+	compact, err := compactArtifactInputs(inputs)
+	if err != nil {
+		return nil, artifactReference{}, err
+	}
 	acquisition := artifactAcquisition{State: "absent"}
 	if inputs.Bundle.provenance != nil {
 		acquisition = artifactAcquisition{State: "observed", Source: inputs.Bundle.provenance}
 	}
-	payload := artifactPayload{Publication: options.Publication, Descriptor: options.Descriptor, ContentKey: key, AcceptedAt: a.capsule.acceptedAt, ExpiresAt: options.ExpiresAt, Reusable: options.Reusable, StoryID: a.id, Inputs: inputs, Acquisition: acquisition, Analysis: artifactAnalysis{State: "absent"}, EvidenceMode: "not_executed"}
+	payload := artifactPayload{Publication: options.Publication, Descriptor: options.Descriptor, ContentKey: key, AcceptedAt: a.capsule.acceptedAt, ExpiresAt: options.ExpiresAt, Reusable: options.Reusable, StoryID: a.id, Inputs: compact, Acquisition: acquisition, Analysis: artifactAnalysis{State: "absent"}, EvidenceMode: "not_executed"}
 	payload.SourceSHA256 = artifactSourceDigest(payload)
 	if _, err := validateArtifactPayload(payload, options.Descriptor, a.capsule.acceptedAt); err != nil {
 		return nil, artifactReference{}, err
@@ -188,8 +196,12 @@ func validateArtifactPayload(p artifactPayload, descriptor contentIdentityDescri
 	}
 	// Restoration cannot construct Accepted directly from serialized prose or
 	// a positive flag: rerun all deterministic citation, review and render gates.
-	p.Inputs.Bundle.provenance = p.Acquisition.Source
-	accepted, err := Accept(p.Inputs.Bundle, p.Inputs.Draft, p.Inputs.Review)
+	inputs, err := expandArtifactInputs(p.Inputs)
+	if err != nil {
+		return Accepted{}, err
+	}
+	inputs.Bundle.provenance = p.Acquisition.Source
+	accepted, err := Accept(inputs.Bundle, inputs.Draft, inputs.Review)
 	if err != nil || accepted.ID() != p.StoryID {
 		return Accepted{}, errArtifact
 	}

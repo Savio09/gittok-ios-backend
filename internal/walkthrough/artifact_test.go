@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"reflect"
@@ -14,7 +15,7 @@ import (
 
 func artifactOptionsFixture(a Accepted) artifactOptions {
 	digest := strings.Repeat("c", 64)
-	return artifactOptions{Publication: artifactPublication{ArtifactID: strings.Repeat("d", 32), ExecutionID: "execution-1", Generation: 1, VisibilityGeneration: 1, Deadline: a.capsule.acceptedAt.Add(time.Minute)}, Descriptor: contentIdentityDescriptor{Version: 1, Identity: a.Identity(), ArtifactSchema: 1, AcquisitionSHA256: digest, AnalysisSHA256: digest, GenerationSHA256: digest, PresentationSHA256: digest}, ExpiresAt: a.capsule.acceptedAt.Add(time.Hour)}
+	return artifactOptions{Publication: artifactPublication{ArtifactID: strings.Repeat("d", 32), ExecutionID: "execution-1", Generation: 1, VisibilityGeneration: 1, Deadline: a.capsule.acceptedAt.Add(time.Minute)}, Descriptor: contentIdentityDescriptor{Version: 1, Identity: a.Identity(), ArtifactSchema: artifactSchemaVersion, AcquisitionSHA256: digest, AnalysisSHA256: digest, GenerationSHA256: digest, PresentationSHA256: digest}, ExpiresAt: a.capsule.acceptedAt.Add(time.Hour)}
 }
 
 func TestArtifactRoundTripUsesAcceptanceAndExplicitAbsentAnalysis(t *testing.T) {
@@ -63,7 +64,7 @@ func TestArtifactRejectsMalformedEvenWithRecomputedChecksum(t *testing.T) {
 		"schema":                   func(e *artifactEnvelope) { e.Version++ },
 		"story":                    func(e *artifactEnvelope) { e.Payload.StoryID = "story-changed" },
 		"identity":                 func(e *artifactEnvelope) { e.Payload.Inputs.Bundle.Identity.RepoID++ },
-		"citation":                 func(e *artifactEnvelope) { e.Payload.Inputs.Draft.Statements[0].Sources[0].Quote = "not source" },
+		"citation":                 func(e *artifactEnvelope) { e.Payload.Inputs.Draft.Statements[0].Sources[0].ByteOffset = -1 },
 		"review":                   func(e *artifactEnvelope) { e.Payload.Inputs.Review.Decisions[0].Accepted = false },
 		"analysis":                 func(e *artifactEnvelope) { e.Payload.Analysis.State = "complete" },
 		"executed":                 func(e *artifactEnvelope) { e.Payload.EvidenceMode = "executed" },
@@ -125,8 +126,8 @@ func TestArtifactStrictSerializedBounds(t *testing.T) {
 	}
 	for name, data := range map[string][]byte{
 		"oversized":     bytes.Repeat([]byte(" "), maxArtifactEncodedBytes+1),
-		"unknown":       bytes.Replace(encoded, []byte(`"version":1`), []byte(`"version":1,"unknown":1`), 1),
-		"duplicate":     bytes.Replace(encoded, []byte(`"version":1`), []byte(`"version":1,"version":1`), 1),
+		"unknown":       bytes.Replace(encoded, []byte(fmt.Sprintf(`"version":%d`, artifactSchemaVersion)), []byte(fmt.Sprintf(`"version":%d,"unknown":1`, artifactSchemaVersion)), 1),
+		"duplicate":     bytes.Replace(encoded, []byte(fmt.Sprintf(`"version":%d`, artifactSchemaVersion)), []byte(fmt.Sprintf(`"version":%d,"version":%d`, artifactSchemaVersion, artifactSchemaVersion)), 1),
 		"trailing":      append(append([]byte(nil), encoded...), []byte(" {}")...),
 		"invalid utf8":  append(append([]byte(nil), encoded...), 0xff),
 		"deep":          []byte(strings.Repeat("[", 64) + "0" + strings.Repeat("]", 64)),
@@ -386,7 +387,11 @@ func TestArtifactRestoreChecksAcquisitionSealAfterRecomputedDigests(t *testing.T
 		t.Fatal(err)
 	}
 	envelope.Payload.Inputs.Bundle.Files[0].Component = "imaginary-component"
-	changed, err := Accept(envelope.Payload.Inputs.Bundle, envelope.Payload.Inputs.Draft, envelope.Payload.Inputs.Review)
+	expanded, err := expandArtifactInputs(envelope.Payload.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := Accept(expanded.Bundle, expanded.Draft, expanded.Review)
 	if err != nil {
 		t.Fatal(err)
 	}
