@@ -3,6 +3,7 @@ package crawler
 import (
 	"strings"
 
+	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	toml "github.com/pelletier/go-toml/v2"
 )
 
@@ -26,7 +27,10 @@ type cargoManifest struct {
 	Dependencies      map[string]any `toml:"dependencies"`
 	DevDependencies   map[string]any `toml:"dev-dependencies"`
 	BuildDependencies map[string]any `toml:"build-dependencies"`
-	Workspace         *struct {
+	Target            map[string]struct {
+		Dependencies map[string]any `toml:"dependencies"`
+	} `toml:"target"`
+	Workspace *struct {
 		Members []string `toml:"members"`
 	} `toml:"workspace"`
 }
@@ -73,18 +77,96 @@ func cargoAutoDefault(m cargoManifest) bool {
 	return !(manual && (edition == "" || edition == "2015"))
 }
 
-// cargoDep returns the declared name of the first of wants found in
-// [dependencies] (an exact, case-insensitive crate-name match, not a substring),
-// or "". Iterating wants in fixed order keeps the result independent of map order.
-func cargoDep(m cargoManifest, wants []string) string {
-	for _, w := range wants {
-		for _, name := range sortedKeys(m.Dependencies) {
-			if strings.EqualFold(name, w) {
-				return name
+// cargoDependency preserves the local key separately from Cargo's package name.
+// Target and optional dependencies cannot establish unconditional runtime roles.
+// Workspace inheritance is deliberately unresolved: the owning workspace and
+// inherited declaration must be established before its package identity is known.
+// https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html
+// https://doc.rust-lang.org/cargo/reference/workspaces.html#the-dependencies-table
+type cargoDependency struct {
+	key, name                         string
+	field                             []string
+	conditional, inherited, malformed bool
+}
+
+func cargoRuntimeDependencies(m cargoManifest) []cargoDependency {
+	var deps []cargoDependency
+	add := func(table map[string]any, prefix []string, conditional bool) {
+		for _, key := range sortedKeys(table) {
+			d := cargoDependency{key: key, name: key, field: append(append([]string(nil), prefix...), key), conditional: conditional}
+			switch value := table[key].(type) {
+			case string:
+				d.malformed = value == ""
+			case map[string]any:
+				if alias, exists := value["package"]; exists {
+					name, ok := alias.(string)
+					d.name, d.malformed = name, !ok || name == ""
+				}
+				if optional, exists := value["optional"]; exists {
+					enabled, ok := optional.(bool)
+					d.conditional = d.conditional || enabled
+					d.malformed = d.malformed || !ok
+				}
+				if inherited, exists := value["workspace"]; exists {
+					enabled, ok := inherited.(bool)
+					d.inherited = enabled
+					d.malformed = d.malformed || !ok || !enabled
+				}
+			default:
+				d.malformed = true
+			}
+			deps = append(deps, d)
+		}
+	}
+	add(m.Dependencies, []string{"dependencies"}, false)
+	for _, target := range sortedKeys(m.Target) {
+		add(m.Target[target].Dependencies, []string{"target", target, "dependencies"}, true)
+	}
+	return deps
+}
+
+func cargoDep(m cargoManifest, wants []string) (cargoDependency, bool) {
+	for _, want := range wants {
+		for _, d := range cargoRuntimeDependencies(m) {
+			if !d.conditional && !d.inherited && !d.malformed && strings.EqualFold(d.name, want) {
+				return d, true
 			}
 		}
 	}
-	return ""
+	return cargoDependency{}, false
+}
+
+func (d cargoDependency) observation(manifest, role string) Observation {
+	field, value := d.field, ""
+	if d.name != d.key {
+		field = append(append([]string(nil), field...), "package")
+		value = d.name
+	}
+	return fieldObs(manifest, field, value, "a binary target depends on \""+d.name+"\" ("+role+")")
+}
+
+func (ix *repoIndex) cargoRuntimeUncertainty() bool {
+	unresolved := false
+	for _, d := range cargoRuntimeDependencies(ix.cargoM) {
+		reason := ""
+		switch {
+		case d.malformed:
+			reason = "has an unsupported runtime dependency declaration"
+		case d.inherited:
+			reason = "inherits a workspace dependency whose package identity was not resolved"
+		case d.conditional:
+			for _, want := range rustServerDeps {
+				if strings.EqualFold(d.name, want) {
+					reason = "declares a conditional web-framework dependency whose target or feature activation was not evaluated"
+				}
+			}
+		}
+		if reason != "" {
+			unresolved = true
+			ix.block(apimodel.KindBackend, ix.cargo.path+" "+reason+" ("+strings.Join(d.field, ".")+")")
+		}
+	}
+	return unresolved
 }
 
 // Cargo's implicit binary entries are direct files or main.rs in one named

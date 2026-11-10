@@ -190,6 +190,9 @@ func (ix *repoIndex) blockUninspectedManifests() {
 	unparsed(ix.pyproj, ix.pyOK)
 	unparsed(ix.cargo, ix.cargoOK)
 	unparsed(ix.goMod, ix.goModOK)
+	if ix.pubspec.complete() {
+		unparsed(ix.pubspec, pubspecParsed(ix.pubspec.content))
+	}
 	if ix.pubspec.state == StateTruncated {
 		ix.block(apimodel.KindMobile, ix.st.describe(ix.pubspec.path)+"; YAML declarations were withheld because their scalar boundaries are unknown")
 	}
@@ -278,11 +281,8 @@ func (ix *repoIndex) blockUninspectedPythonDependencies() {
 	if ix.reqs.state == StateTruncated {
 		ix.block(apimodel.KindBackend, ix.st.describe(ix.reqs.path)+"; a framework requirement may lie in the unread remainder")
 	}
-	if ix.reqs.readable() {
-		_, unsupported := parseRequirements(completeRequirementContent(ix.reqs.content, ix.reqs.complete()))
-		for _, u := range unsupported {
-			ix.block(apimodel.KindBackend, ix.reqs.path+" "+u)
-		}
+	for _, issue := range ix.comp.requirementIssues {
+		ix.block(apimodel.KindBackend, issue)
 	}
 	if ix.setupPy.present() && !ix.pyHasProject {
 		ix.block(apimodel.KindBackend, ix.setupPy.path+" is executable Python; its install_requires was not evaluated, so its dependencies are unknown")
@@ -415,17 +415,28 @@ func detectMobile(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			groups = append(groups, evidenceGroup{obs})
 		}
 	}
-	// Flutter projects declare a Flutter SDK dependency in pubspec.yaml — read
-	// from the parsed dependency tables, so the word in a comment does not count.
+	// Flutter libraries and plugins also depend on the SDK, and plugins can
+	// contain android/ and ios/ implementations. Neither is an application entry.
 	if ix.pubspec.complete() {
-		if table := pubspecFlutterTable(ix.pubspec.content); table != "" {
-			groups = append(groups, evidenceGroup{fieldObs(ix.pubspec.path, []string{table, "flutter"}, "", "declares a Flutter SDK dependency in "+table+" (mobile)")})
+		switch table := pubspecFlutterTable(ix.pubspec.content); table {
+		case "dependencies":
+			if p, ok := ix.firstPrimaryPath(func(rel string) bool { return rel == "lib/main.dart" }); ok {
+				groups = append(groups, evidenceGroup{
+					fieldObs(ix.pubspec.path, []string{table, "flutter", "sdk"}, "flutter", "declares the Flutter SDK in runtime dependencies"),
+					listingObs([]string{p}, constructFlutterEntry, "Flutter application entry (lib/main.dart)"),
+				})
+			} else {
+				ix.note(ix.pubspec.path + " declares the Flutter SDK, but no conventional application entry was observed; SDK libraries and plugins are not mobile apps")
+			}
+		case "dev_dependencies":
+			ix.note(ix.pubspec.path + " declares the Flutter SDK only in dev_dependencies; development tooling does not establish an application")
 		}
 	}
-	// Native shells side by side are a strong mobile signal on their own; the
-	// witness is the listed paths that establish both directories.
-	if android, ios := ix.firstRelPrefix("android/"), ix.firstRelPrefix("ios/"); android != "" && ios != "" {
-		groups = append(groups, evidenceGroup{listingObs([]string{android, ios}, constructNativeShells, "android/ and ios/ app directories both present (native mobile shells)")})
+	// Native shells remain independent evidence only outside pubspec components.
+	if !ix.pubspec.present() {
+		if android, ios := ix.firstRelPrefix("android/"), ix.firstRelPrefix("ios/"); android != "" && ios != "" {
+			groups = append(groups, evidenceGroup{listingObs([]string{android, ios}, constructNativeShells, "android/ and ios/ app directories both present (native mobile shells)")})
+		}
 	}
 	return apimodel.KindMobile, groups
 }
@@ -476,6 +487,9 @@ func (ix *repoIndex) runtimeDep(name, what string) (Observation, bool) {
 }
 
 func detectFrontend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
+	if len(ix.viteLibraryEvidence(false)) > 0 || ix.viteFrontendUncertain() {
+		return apimodel.KindFrontend, nil
+	}
 	// A web framework establishes an application only as a *runtime* dependency.
 	// A build tool in devDependencies (vite) or a peer dependency (a UI
 	// library's react) does not make the package a frontend product.
@@ -501,7 +515,7 @@ func detectFrontend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 }
 
 // frontendEntry finds an app entry in the component: an index.html, a src/App
-// root component, a src/main bootstrap, or an app build config (vite/next/…),
+// root component, a src/main bootstrap, or an app-specific build config (next/…),
 // witnessed by the listed path.
 func (ix *repoIndex) frontendEntry() (Observation, bool) {
 	if p, ok := ix.firstPrimaryPath(func(lp string) bool { return path.Base(lp) == "index.html" }); ok {
@@ -534,7 +548,7 @@ func (ix *repoIndex) hasPrimaryAppShell() bool {
 // isAppConfig reports whether a path is a web-app framework build config.
 func isAppConfig(lower string) bool {
 	switch path.Base(lower) {
-	case "vite.config.ts", "vite.config.js", "next.config.js", "next.config.mjs",
+	case "next.config.js", "next.config.mjs",
 		"nuxt.config.ts", "nuxt.config.js", "svelte.config.js", "astro.config.mjs",
 		"angular.json":
 		return true
@@ -574,8 +588,8 @@ func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	}
 	// Rust: a binary target that depends on a web framework.
 	if bin, binObs, _ := ix.rustBinTarget(); bin == yes {
-		if dep := cargoDep(ix.cargoM, rustServerDeps); dep != "" {
-			groups = append(groups, evidenceGroup{binObs, fieldObs(ix.cargo.path, []string{"dependencies", dep}, "", "a binary target depends on \""+dep+"\" (web framework)")})
+		if dep, ok := cargoDep(ix.cargoM, rustServerDeps); ok {
+			groups = append(groups, evidenceGroup{binObs, dep.observation(ix.cargo.path, "web framework")})
 		}
 	}
 	// A Dockerfile's EXPOSE is deployment metadata: a port the image declares it
@@ -654,11 +668,15 @@ func detectCLI(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	if bin, binObs, why := ix.rustBinTarget(); bin == unknown && ix.cargo.present() {
 		ix.block(apimodel.KindBackend, why)
 	} else if bin == yes {
-		cliDep, serverDep := cargoDep(ix.cargoM, rustCLIDeps), cargoDep(ix.cargoM, rustServerDeps)
+		cliDep, hasCLI := cargoDep(ix.cargoM, rustCLIDeps)
+		_, hasServer := cargoDep(ix.cargoM, rustServerDeps)
+		unresolved := ix.cargoRuntimeUncertainty()
 		switch {
-		case cliDep != "":
-			groups = append(groups, evidenceGroup{binObs, fieldObs(ix.cargo.path, []string{"dependencies", cliDep}, "", "a binary target depends on \""+cliDep+"\" (CLI parser)")})
-		case serverDep != "":
+		case unresolved:
+		// Unknown runtime identity/activation cannot prove absence of a server.
+		case hasCLI:
+			groups = append(groups, evidenceGroup{binObs, cliDep.observation(ix.cargo.path, "CLI parser")})
+		case hasServer:
 			// a server binary; detectBackend owns it
 		case ix.cargo.complete():
 			groups = append(groups, evidenceGroup{binObs, scopeObs(ix.cargo.path, []string{ix.cargo.path}, constructCompleteReads, 0, AbsenceCargoWebFramework,
@@ -713,7 +731,14 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			entryField = "exports"
 		}
 		_, binState := ix.pkg.commandEntry()
-		if entryField != "" && binState == no && !ix.hasPrimaryAppShell() {
+		viteEvidence := ix.viteLibraryEvidence(false)
+		if entryField != "" && binState == no && len(viteEvidence) > 0 && ix.pkgRef.complete() {
+			// A literal library build establishes a library product even when
+			// the repository also carries an HTML demonstration page.
+			ix.viteLibraryEvidence(true)
+			groups = append(groups, append(evidenceGroup{fieldObs(ix.pkgRef.path, []string{entryField}, "", "declares a package library entry")}, viteEvidence...))
+		} else if entryField != "" && binState == no && !ix.hasPrimaryAppShell() {
+			viteEvidence := ix.viteLibraryEvidence(true)
 			ok := true
 			if !ix.pkgRef.complete() {
 				ix.block(apimodel.KindCLI, "cannot conclude the package installs no command: "+ix.st.describe(ix.pkgRef.path))
@@ -735,6 +760,7 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 					fieldObs(ix.pkgRef.path, []string{entryField}, "", `declares a lib entry ("`+entryField+`") and no app or executable command (importable package)`),
 					premise,
 				})
+				groups[len(groups)-1] = append(groups[len(groups)-1], viteEvidence...)
 			}
 		}
 	}

@@ -38,9 +38,11 @@ const (
 // Constructs a span, listing or scope witness may claim. Each is re-derived from
 // the inspection by the validator.
 const (
-	constructGoPackageMain   = "go.package-main"    // span: the package clause naming main
-	constructGoPackageName   = "go.package"         // span: a package clause (Quote holds the name)
-	constructGoServerCall    = "go.server-call"     // span: a call resolved to a net/http server entry point
+	constructGoPackageMain   = "go.package-main" // span: the package clause naming main
+	constructGoPackageName   = "go.package"      // span: a package clause (Quote holds the name)
+	constructGoServerCall    = "go.server-call"  // span: a call resolved to a net/http server entry point
+	constructFlutterEntry    = "flutter.app-entry"
+	constructViteLibrary     = "vite.library-config"
 	constructDockerExpose    = "dockerfile.expose"  // span: an EXPOSE instruction
 	constructNativeShells    = "native-shells"      // listing: android/ and ios/ directories
 	constructIndexHTML       = "entry.index-html"   // listing: an index.html
@@ -118,6 +120,15 @@ func validateField(st *inspIndex, w Witness) error {
 	if len(w.Field) == 0 {
 		return fmt.Errorf("field witness on %s names no field", w.Path)
 	}
+	if w.Field[0] == "requirements" {
+		if !st.requirementSourcesIndexed {
+			st.requirementSourcesIndexed = true
+			buildInventory(st)
+		}
+		if !st.requirementSources[w.Path] {
+			return fmt.Errorf("%s has no established runtime requirement include path", w.Path)
+		}
+	}
 	tree, err := st.parsedManifest(w.Path)
 	if err != nil {
 		return fmt.Errorf("%s could not be parsed: %v", w.Path, err)
@@ -173,7 +184,18 @@ func (st *inspIndex) parsedManifest(p string) (map[string]any, error) {
 			}
 		}
 		if err == nil {
-			tree, err = manifestTree(p, content)
+			parsePath := p
+			if _, known := manifestKindOf(p); !known {
+				if !st.requirementSourcesIndexed {
+					st.requirementSourcesIndexed = true
+					buildInventory(st)
+				}
+				if st.requirementSources[p] {
+					parsePath = "requirements.txt"
+					content = completeRequirementContent(content, st.complete(p))
+				}
+			}
+			tree, err = manifestTree(parsePath, content)
 		}
 	}
 	if st.manifestCache == nil {
@@ -212,6 +234,10 @@ func validateSpan(st *inspIndex, w Witness) error {
 			return nil
 		}
 		return fmt.Errorf("%s bytes %d–%d hold no call resolved to a net/http server entry point", w.Path, w.Start, w.End)
+	case constructViteLibrary:
+		if !st.complete(w.Path) || w.Start != 0 || w.End != len(content) || !staticViteLibrary(content) {
+			return fmt.Errorf("%s is not a supported complete static Vite library configuration", w.Path)
+		}
 	case constructDockerExpose:
 		start, end, port := dockerExposeSpan(content, st.complete(w.Path))
 		if port == "" || w.Start != start || w.End != end {
@@ -246,6 +272,8 @@ func validateListing(st *inspIndex, w Witness) error {
 	}
 	var ok bool
 	switch w.Construct {
+	case constructFlutterEntry:
+		ok = some(func(l string) bool { return l == "lib/main.dart" || strings.HasSuffix(l, "/lib/main.dart") })
 	case constructNativeShells:
 		ok = some(func(l string) bool { return strings.Contains("/"+l, "/android/") }) &&
 			some(func(l string) bool { return strings.Contains("/"+l, "/ios/") })
