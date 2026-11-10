@@ -21,7 +21,7 @@ const reviewedExplanation = "Source-based interpretation checked against the cit
 // independent positive review. Callers must separately preserve acquisition
 // outcome, generation fencing and current public repository visibility.
 func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
-	if err := ValidateDraft(bundle, draft); err != nil {
+	if err := validateDraftShape(bundle, draft); err != nil {
 		return Accepted{}, err
 	}
 	if !review.Accepted || !validText(review.Reason, 1600, false) || len(review.Decisions) > maxStatements {
@@ -47,6 +47,32 @@ func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
 		}
 		decisions[decision.StatementID] = decision
 	}
+	for _, scene := range draft.Scenes {
+		for _, id := range scene.StatementIDs {
+			decision, found := decisions[id]
+			if !found || !decision.Accepted {
+				return Accepted{}, errors.New("walkthrough: referenced statement not accepted")
+			}
+		}
+	}
+	sections, err := renderDraftSections(bundle, draft)
+	if err != nil {
+		return Accepted{}, err
+	}
+	id := contentID("story", struct {
+		Identity Identity
+		Sections []apimodel.Section
+	}{bundle.Identity, sections})
+	return Accepted{id: id, identity: bundle.Identity, sections: sections, capsule: &acceptanceCapsule{inputs: inputs, acceptedAt: time.Now().UTC()}}, nil
+}
+
+// renderDraftSections projects structurally validated inputs without granting
+// acceptance. ValidateDraft and Accept share every mechanical rendering gate.
+func renderDraftSections(bundle Bundle, draft Draft) ([]apimodel.Section, error) {
+	statements := make(map[string]Statement, len(draft.Statements))
+	for _, statement := range draft.Statements {
+		statements[statement.ID] = statement
+	}
 	files := make(map[string]EvidenceFile, len(bundle.Files))
 	for _, file := range bundle.Files {
 		files[file.ID] = file
@@ -54,25 +80,22 @@ func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
 	sections := make([]apimodel.Section, 0, len(draft.Scenes))
 	seenVisualClaims := make(map[string]bool)
 	prose := 0
+	encodedBytes := 2 // JSON array brackets.
 	for index, scene := range draft.Scenes {
 		section := sceneSection(scene.Role)
 		body := make([]string, 0, len(scene.StatementIDs))
 		beats := make([]apimodel.StoryboardBeat, 0, len(scene.StatementIDs))
 		for _, id := range scene.StatementIDs {
-			decision, found := decisions[id]
-			if !found || !decision.Accepted {
-				return Accepted{}, errors.New("walkthrough: referenced statement not accepted")
-			}
 			statement := statements[id]
 			claim := renderClaim(bundle.Identity, statement, files)
 			prose += utf8.RuneCountInString(statement.Text)*2 + utf8.RuneCountInString(claim.Limit) + utf8.RuneCountInString(claim.Explanation) + visualProse(claim.Visual)
 			if prose > maxProseChars {
-				return Accepted{}, errors.New("walkthrough: rendered prose limit exceeded")
+				return nil, errors.New("walkthrough: rendered prose limit exceeded")
 			}
 			section.Claims = append(section.Claims, claim)
 			if claim.Visual != nil {
 				if seenVisualClaims[claim.ID] {
-					return Accepted{}, errors.New("walkthrough: duplicate visual claim")
+					return nil, errors.New("walkthrough: duplicate visual claim")
 				}
 				seenVisualClaims[claim.ID] = true
 				beatID := contentID("beat", struct {
@@ -93,13 +116,14 @@ func Accept(bundle Bundle, draft Draft, review Review) (Accepted, error) {
 			Position int
 			Section  apimodel.Section
 		}{bundle.Identity, index, section})
+		var err error
+		encodedBytes, err = addRenderedSectionBytes(encodedBytes, len(sections), section)
+		if err != nil {
+			return nil, err
+		}
 		sections = append(sections, section)
 	}
-	id := contentID("story", struct {
-		Identity Identity
-		Sections []apimodel.Section
-	}{bundle.Identity, sections})
-	return Accepted{id: id, identity: bundle.Identity, sections: sections, capsule: &acceptanceCapsule{inputs: inputs, acceptedAt: time.Now().UTC()}}, nil
+	return sections, nil
 }
 
 func renderClaim(identity Identity, statement Statement, files map[string]EvidenceFile) apimodel.Claim {

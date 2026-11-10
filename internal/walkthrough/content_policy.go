@@ -14,8 +14,8 @@ import (
 const (
 	acquisitionPolicyVersion  = 1 // selection, UTF-8 clipping, secret filtering, component scope
 	analysisPolicyVersion     = 2 // inspection/witness schema; builder version is also included
-	generationPolicyVersion   = 1 // fitting, tools, grounding, revision, validation and pricing algorithm
-	presentationPolicyVersion = 2 // acceptance rendering, citations and visual derivation
+	generationPolicyVersion   = 2 // fitting, tools, grounding, revision, validation and pricing algorithm
+	presentationPolicyVersion = 3 // acceptance rendering, citations and visual derivation
 )
 
 // contentDescriptor is a pure compatibility builder, not cache or dispatch
@@ -66,8 +66,10 @@ func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, so
 	presentation := struct {
 		Version, ArtifactSchema, Scenes, Statements, StatementChars                int
 		QuoteChars, SpanLines, ProseChars, Sources, EvidenceBytes, SourcePathBytes int
+		PublicResponseBytes, RenderedSectionsBytes, PublicRemainderBytes           int
 	}{presentationPolicyVersion, artifactSchemaVersion, maxScenes, maxStatements, maxStatementChars,
-		maxQuoteChars, maxSpanLines, maxProseChars, maxSources, maxEvidenceBytes, maxSourcePathBytes}
+		maxQuoteChars, maxSpanLines, maxProseChars, maxSources, maxEvidenceBytes, maxSourcePathBytes,
+		maxPublicResponseBytes, maxRenderedSectionsBytes, maxPublicRemainderBytes}
 	// Only these four typed policy records enter the canonical descriptor. Maps
 	// occur solely inside the actual provider schemas and encoding/json sorts
 	// their string keys. No clock, profile, ledger state or credential is included.
