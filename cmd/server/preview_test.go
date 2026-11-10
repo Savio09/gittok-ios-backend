@@ -11,7 +11,6 @@ import (
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/config"
-	"github.com/Savio09/gittok-ios-backend/internal/feed"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 )
 
@@ -76,7 +75,7 @@ func (f *fakeGitHubAPI) snapshot() map[string]int {
 }
 
 func previewConfig(t *testing.T, token string) config.Config {
-	return config.Config{GitHubToken: "feed", PublicToken: token, PreviewCacheTTL: 30 * time.Minute, PreviewCacheDir: t.TempDir()}
+	return config.Config{PublicToken: token, PreviewCacheTTL: 30 * time.Minute, PreviewCacheDir: t.TempDir()}
 }
 
 func get(router http.Handler, path string) *httptest.ResponseRecorder {
@@ -93,7 +92,7 @@ func TestPreviewRequestEconomics(t *testing.T) {
 	if err != nil || !strings.Contains(mode, "anonymous") {
 		t.Fatalf("anonymous preview service: %q %v", mode, err)
 	}
-	router := newRouter(feed.NewService(nil, nil, time.Minute), svc)
+	router := newRouter(nil, svc)
 	if rec := get(router, "/v1/repos/o%2Fr/preview"); rec.Code != 200 {
 		t.Fatalf("cold: %d %s", rec.Code, rec.Body.String())
 	}
@@ -121,7 +120,7 @@ func TestPreviewAppliesConfiguredAcquisitionLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(feed.NewService(nil, nil, time.Minute), svc)
+	router := newRouter(nil, svc)
 	for i := 0; i < 2; i++ {
 		if rec := get(router, "/v1/repos/o/r/preview"); rec.Code != 200 {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -139,7 +138,7 @@ func TestPreviewResponsesForbidIntermediaryCaching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(feed.NewService(nil, nil, time.Minute), svc)
+	router := newRouter(nil, svc)
 	for path, want := range map[string]int{
 		"/v1/repos/o%2Fr/preview":     200,
 		"/v1/repos/o/r/preview":       200,
