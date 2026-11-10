@@ -13,19 +13,25 @@ import (
 // any component invalidates the whole content key, never an accounting barrier.
 const (
 	acquisitionPolicyVersion  = 1 // selection, UTF-8 clipping, secret filtering, component scope
-	analysisPolicyVersion     = 1 // inspection/witness schema; builder version is also included
+	analysisPolicyVersion     = 2 // inspection/witness schema; builder version is also included
 	generationPolicyVersion   = 1 // fitting, tools, grounding, revision, validation and pricing algorithm
-	presentationPolicyVersion = 1 // acceptance rendering, citations and visual derivation
+	presentationPolicyVersion = 2 // acceptance rendering, citations and visual derivation
 )
 
 // contentDescriptor is a pure compatibility builder, not cache or dispatch
 // authority. e must be a configured Engine. operatorRevision is mandatory:
 // operators must change it when a mutable model alias's behavior changes. An
 // alias is never represented as an immutable model snapshot by this function.
+// sourcePolicySHA256 must come from the configured source-analysis service
+// policy, including on cache misses; narrative limits cannot substitute for it.
 // Runtime admission must bind this descriptor BEFORE acquiring a reusable key.
-func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, operatorRevision string) (contentIdentityDescriptor, error) {
+func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, sourcePolicySHA256, operatorRevision string) (contentIdentityDescriptor, error) {
 	if e == nil || e.ledger == nil || e.client == nil || e.origin == "" || !idPattern.MatchString(operatorRevision) || limits.Validate() != nil {
 		return contentIdentityDescriptor{}, errJobIdentity
+	}
+	analyzer, err := analysisPolicyDigest(sourcePolicySHA256)
+	if err != nil {
+		return contentIdentityDescriptor{}, err
 	}
 	settings := e.cfg
 	settings.APIKey = "" // Credential rotation cannot change public content identity.
@@ -34,7 +40,6 @@ func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, op
 		Limits    analysis.Limits
 		Selection crawler.SelectionBudget
 	}{acquisitionPolicyVersion, limits, crawler.DefaultSelectionBudget()}
-	analyzer := struct{ Version, BuilderVersion int }{analysisPolicyVersion, preview.BuilderVersion}
 	generation := struct {
 		Version                                                       int
 		OperatorRevision                                              string
@@ -66,8 +71,8 @@ func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, op
 	// Only these four typed policy records enter the canonical descriptor. Maps
 	// occur solely inside the actual provider schemas and encoding/json sorts
 	// their string keys. No clock, profile, ledger state or credential is included.
-	var digests [4]string
-	for index, value := range []any{acquisition, analyzer, generation, presentation} {
+	var digests [3]string
+	for index, value := range []any{acquisition, generation, presentation} {
 		data, err := json.Marshal(value)
 		if err != nil {
 			return contentIdentityDescriptor{}, errJobIdentity
@@ -76,11 +81,29 @@ func (e *Engine) contentDescriptor(identity Identity, limits analysis.Limits, op
 	}
 	descriptor := contentIdentityDescriptor{
 		Version: 1, Identity: identity, ArtifactSchema: artifactSchemaVersion,
-		AcquisitionSHA256: digests[0], AnalysisSHA256: digests[1],
-		GenerationSHA256: digests[2], PresentationSHA256: digests[3],
+		AcquisitionSHA256: digests[0], AnalysisSHA256: analyzer,
+		GenerationSHA256: digests[1], PresentationSHA256: digests[2],
 	}
 	if _, err := contentIdentityKey(descriptor); err != nil {
 		return contentIdentityDescriptor{}, err
 	}
 	return descriptor, nil
+}
+
+// analysisPolicyDigest is shared by the configured compatibility builder and
+// snapshot-state artifact validation. An absent artifact has no stored policy
+// preimage and instead requires exact comparison with its trusted descriptor.
+func analysisPolicyDigest(sourcePolicySHA256 string) (string, error) {
+	if !validSHA256Digest(sourcePolicySHA256) {
+		return "", errJobIdentity
+	}
+	raw, err := json.Marshal(struct {
+		Version            int
+		BuilderVersion     int
+		SourcePolicySHA256 string
+	}{analysisPolicyVersion, preview.BuilderVersion, sourcePolicySHA256})
+	if err != nil {
+		return "", errJobIdentity
+	}
+	return sha256Digest(raw), nil
 }
