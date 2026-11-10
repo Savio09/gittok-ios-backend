@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/generation"
 )
@@ -35,20 +36,23 @@ type controlStoreMarker struct {
 // and keep both dependencies alive until control closes. Inventory is a fresh
 // observation, not a lock that can establish this application-level quiescence.
 // This storage-only owner never authorizes work, restores workers or serves an
-// artifact. It has no mutation API after initialization.
+// artifact. Reconciled Open can replace startup state before publishing an
+// owner; there is no runtime mutation API.
 type controlStore struct {
-	mu             sync.Mutex
-	root           *os.Root
-	dir, lock      *os.File
-	path, name     string
-	marker         []byte
-	snapshot       controlSnapshot
-	snapshotInfo   os.FileInfo
-	digest         [32]byte
-	closed, failed bool
-	ledger         *generation.Ledger
-	artifacts      *artifactStore
-	testHook       func(controlStorePhase, *os.File) error
+	mu                 sync.Mutex
+	root               *os.Root
+	dir, lock          *os.File
+	path, name         string
+	marker             []byte
+	snapshot           controlSnapshot
+	snapshotInfo       os.FileInfo
+	digest             [32]byte
+	closed, failed     bool
+	ledger             *generation.Ledger
+	artifacts          *artifactStore
+	testHook           func(controlStorePhase, *os.File) error
+	ownerStartRevision uint64
+	accountingBarriers controlAccountingBarriers
 }
 type controlStorePhase string
 
@@ -103,6 +107,17 @@ func (s *controlStore) checkDependencies(expected generation.AccountingInventory
 	return nil
 }
 func constructControlStore(path string, ledger *generation.Ledger, artifacts *artifactStore, initialize bool, hook func(controlStorePhase, *os.File) error) (*controlStore, error) {
+	mode := controlConstructInspect
+	if initialize {
+		mode = controlConstructInitialize
+	}
+	return constructControlStoreMode(path, ledger, artifacts, mode, time.Time{}, hook)
+}
+func constructControlStoreMode(path string, ledger *generation.Ledger, artifacts *artifactStore, mode controlConstructionMode, now time.Time, hook func(controlStorePhase, *os.File) error) (*controlStore, error) {
+	if mode != controlConstructInitialize && mode != controlConstructInspect && mode != controlConstructReconcile {
+		return nil, errControlStoreUnavailable
+	}
+	initialize := mode == controlConstructInitialize
 	inventory, artifactID, err := controlDependencies(ledger, artifacts)
 	if err != nil || initialize && len(inventory.Entries()) != 0 {
 		return nil, errControlStoreUnavailable
@@ -192,8 +207,8 @@ func constructControlStore(path string, ledger *generation.Ledger, artifacts *ar
 	}
 	// The migration audit is historical. This storage-only boundary cannot
 	// reconcile later reservations: fail closed as unreconciled, not corrupt.
-	// A later reviewed startup reconciliation gate must replace this policy.
-	if snapshot.Migration.InventorySHA256 != inventory.Digest() {
+	// Explicit reconciled Open applies its separate reviewed reducer policy.
+	if mode != controlConstructReconcile && snapshot.Migration.InventorySHA256 != inventory.Digest() {
 		s.failed = true
 		_ = s.Close()
 		return nil, errControlAccountingUnreconciled
@@ -201,6 +216,13 @@ func constructControlStore(path string, ledger *generation.Ledger, artifacts *ar
 	s.snapshot, s.snapshotInfo, s.digest = snapshot, info, sha256.Sum256(data)
 	if !initialize && s.confirmDurability() != nil {
 		return fail()
+	}
+	if mode == controlConstructReconcile {
+		if err := s.reconcileStartup(now, inventory, artifactID); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		return s, nil
 	}
 	if s.atPhase(controlBeforeReturn, nil) != nil || s.checkDependencies(inventory, artifactID) != nil || s.checkOwner() != nil || s.checkSnapshot() != nil {
 		return fail()
