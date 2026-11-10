@@ -61,6 +61,8 @@ func main() {
 		Addr:              ":" + strconv.Itoa(cfg.Port),
 		Handler:           newRouter(feedSvc, previewSvc, walkthroughSvc),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	if err := run(srv); err != nil {
