@@ -110,6 +110,13 @@ func encodeAcceptedArtifact(a Accepted, options artifactOptions) ([]byte, artifa
 // accounting and control-state eligibility remain separate mandatory gates.
 // SHA256 detects corruption; it does not authenticate a compromised host.
 func restoreAcceptedArtifact(encoded []byte, expected artifactReference, descriptor contentIdentityDescriptor, now time.Time) (Accepted, error) {
+	return validateEncodedArtifact(encoded, expected, descriptor, now)
+}
+
+// validateEncodedArtifact checks bytes only. Store Put supplies the prepared
+// publication reference; restore supplies a committed ready reference. Neither
+// path can grant control-state, caller, accounting or visibility authority.
+func validateEncodedArtifact(encoded []byte, expected artifactReference, descriptor contentIdentityDescriptor, now time.Time) (Accepted, error) {
 	if !boundedArtifactJSON(encoded) {
 		return Accepted{}, errArtifact
 	}
