@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 	"github.com/Savio09/gittok-ios-backend/internal/config"
 	"github.com/Savio09/gittok-ios-backend/internal/feed"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
@@ -29,6 +30,10 @@ func main() {
 		log.Fatalf("gittok: invalid configuration: %v", err)
 	}
 
+	callerVerifier, err := auth.New(cfg.Auth, nil)
+	if err != nil {
+		log.Fatal("gittok: authentication configuration rejected")
+	}
 	previewSvc, mode, err := previewService(context.Background(), cfg)
 	if err != nil {
 		log.Fatalf("gittok: preview service: %v", err)
@@ -59,7 +64,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           newRouter(feedSvc, previewSvc, walkthroughSvc),
+		Handler:           newAuthenticatedRouter(feedSvc, previewSvc, callerVerifier, walkthroughSvc),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -105,6 +110,10 @@ func run(srv *http.Server) error {
 // check, v1 feed and on-demand preview. Further v1 endpoints (profile, events) are
 // added in later tickets.
 func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, storyServices ...*walkthrough.Service) http.Handler {
+	return newAuthenticatedRouter(feedSvc, previewSvc, nil, storyServices...)
+}
+
+func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyServices ...*walkthrough.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	if feedSvc != nil {
@@ -119,8 +128,8 @@ func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *anal
 	if len(storyServices) > 0 {
 		stories = storyServices[0]
 	}
-	mux.Handle("POST /v1/repos/{owner}/{name}/walkthrough", stories.Handler())
-	mux.Handle("GET /v1/walkthroughs/{id}", stories.Handler())
+	mux.Handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories.Handler()))
+	mux.Handle("GET /v1/walkthroughs/{id}", verifier.Require(stories.Handler()))
 	return mux
 }
 

@@ -9,6 +9,7 @@ func walkthroughEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("GITHUB_TOKEN", "feed")
 	t.Setenv("WALKTHROUGH_ENABLED", "true")
+	t.Setenv("WALKTHROUGH_OPERATOR_TOKEN", strings.Repeat("test-capability-", 3))
 	t.Setenv("OPENAI_API_KEY", "test-secret-value")
 	t.Setenv("OPENAI_MODEL", "gpt-5.4-mini-2026-03-17")
 	t.Setenv("OPENAI_INPUT_MICROS_PER_MILLION", "750000")

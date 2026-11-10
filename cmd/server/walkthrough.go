@@ -17,6 +17,9 @@ func walkthroughService(ctx context.Context, cfg config.Config) (*walkthrough.Se
 	if !c.Enabled {
 		return nil, noop, nil
 	}
+	if !cfg.Auth.Enabled() || cfg.Auth.Validate() != nil {
+		return nil, noop, errors.New("walkthrough caller verification is not configured")
+	}
 	ledger, err := generation.OpenLedger(c.LedgerPath, generation.LedgerLimits{MaxWindowMicros: c.WindowBudgetMicros, WindowID: c.WindowID, MaxReservations: 1024}, time.Now)
 	if err != nil {
 		return nil, noop, errors.New("spending ledger unavailable; explicit initialization or reconciliation is required")
@@ -41,7 +44,7 @@ func walkthroughService(ctx context.Context, cfg config.Config) (*walkthrough.Se
 	}
 	limits := cfg.AnalysisLimits
 	limits.Timeout = 2 * time.Minute
-	service, err := walkthrough.NewService(client, engine, walkthrough.ServiceConfig{Limits: limits, JournalPath: c.JournalPath, MaxJobs: 64, TTL: 30 * time.Minute})
+	service, err := walkthrough.NewService(client, engine, walkthrough.ServiceConfig{RequireIdentity: true, AdmissionLimits: c.AdmissionLimits, Limits: limits, JournalPath: c.JournalPath, MaxJobs: 64, TTL: 30 * time.Minute})
 	if err != nil {
 		return fail("walkthrough journal unavailable")
 	}

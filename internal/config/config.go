@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 )
 
 // Config holds the validated runtime configuration for the GitTok backend.
@@ -29,6 +30,7 @@ type Config struct {
 	// AnalysisLimits bounds each repository acquisition and local inspection.
 	AnalysisLimits analysis.Limits
 	Walkthrough    Walkthrough
+	Auth           auth.Config
 }
 
 const (
@@ -104,5 +106,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	cfg.Auth, err = loadAuth()
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.Walkthrough.Enabled && !cfg.Auth.Enabled() {
+		return Config{}, fmt.Errorf("walkthrough generation requires CLERK_ISSUER or WALKTHROUGH_OPERATOR_TOKEN")
+	}
 	return cfg, nil
 }

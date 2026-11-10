@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
@@ -15,6 +16,7 @@ import (
 // work. Accounting must already exist from the operator's explicit init step.
 type Walkthrough struct {
 	Enabled            bool
+	AdmissionLimits    walkthrough.AdmissionLimits
 	Engine             walkthrough.EngineConfig
 	LedgerPath         string
 	JournalPath        string
@@ -130,5 +132,41 @@ func loadWalkthrough() (Walkthrough, error) {
 		return Walkthrough{}, err
 	}
 	c.Engine.MaxOutputTokens = int(output)
+	c.AdmissionLimits = walkthrough.DefaultAdmissionLimits()
+	for _, setting := range []struct {
+		name string
+		dest *int
+	}{
+		{"WALKTHROUGH_CALLER_STARTS", &c.AdmissionLimits.CallerStarts},
+		{"WALKTHROUGH_GLOBAL_STARTS", &c.AdmissionLimits.GlobalStarts},
+		{"WALKTHROUGH_ACTIVE_PER_CALLER", &c.AdmissionLimits.ActivePerCaller},
+		{"WALKTHROUGH_MAX_TRACKED", &c.AdmissionLimits.MaxTracked},
+	} {
+		if raw := os.Getenv(setting.name); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				return Walkthrough{}, fmt.Errorf("%s must be a bounded positive integer", setting.name)
+			}
+			*setting.dest = n
+		}
+	}
+	for _, setting := range []struct {
+		name string
+		dest *time.Duration
+	}{
+		{"WALKTHROUGH_ADMISSION_WINDOW", &c.AdmissionLimits.Window},
+		{"WALKTHROUGH_FAILURE_COOLDOWN", &c.AdmissionLimits.FailureCooldown},
+	} {
+		if raw := os.Getenv(setting.name); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil {
+				return Walkthrough{}, fmt.Errorf("%s must be a bounded positive duration", setting.name)
+			}
+			*setting.dest = d
+		}
+	}
+	if err := c.AdmissionLimits.Validate(); err != nil {
+		return Walkthrough{}, err
+	}
 	return c, nil
 }

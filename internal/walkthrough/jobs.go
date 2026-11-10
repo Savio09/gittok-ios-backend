@@ -10,11 +10,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 	"github.com/Savio09/gittok-ios-backend/internal/generation"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
@@ -31,10 +33,14 @@ type Runner interface {
 	Run(context.Context, string, *Investigation, func(string)) (Accepted, error)
 }
 type ServiceConfig struct {
-	Limits      analysis.Limits
-	JournalPath string
-	MaxJobs     int
-	TTL         time.Duration
+	// RequireIdentity is enabled by the production HTTP composition. Internal offline
+	// analysis fixtures may omit it; anonymous receipts can never enter a protected service.
+	RequireIdentity bool
+	AdmissionLimits AdmissionLimits
+	Limits          analysis.Limits
+	JournalPath     string
+	MaxJobs         int
+	TTL             time.Duration
 }
 type Job struct {
 	ID          string                `json:"id"`
@@ -47,28 +53,31 @@ type Job struct {
 type jobRecord struct {
 	Job
 	Identity        Identity  `json:"identity"`
+	OwnerID         string    `json:"owner_id,omitempty"`
 	Created         time.Time `json:"created"`
 	Completed       time.Time `json:"completed,omitempty"`
 	key             string
 	session         *Investigation
 	reusable        bool
 	visibilityEpoch uint64
+	admissionTarget string
 }
 type Service struct {
-	mu      sync.Mutex
-	github  PublicGitHub
-	runner  Runner
-	cfg     ServiceConfig
-	journal *jobJournal
-	records map[string]*jobRecord
-	keys    map[string]string
-	queue   chan string
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	pending int
-	closed  bool
-	broken  bool
+	mu        sync.Mutex
+	github    PublicGitHub
+	runner    Runner
+	cfg       ServiceConfig
+	journal   *jobJournal
+	records   map[string]*jobRecord
+	keys      map[string]string
+	queue     chan string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	pending   int
+	admission *admissionPolicy
+	closed    bool
+	broken    bool
 }
 
 func NewService(g PublicGitHub, runner Runner, cfg ServiceConfig) (*Service, error) {
@@ -81,15 +90,33 @@ func NewService(g PublicGitHub, runner Runner, cfg ServiceConfig) (*Service, err
 	if cfg.MaxJobs < 1 || cfg.MaxJobs > 128 || cfg.TTL <= 0 || cfg.TTL > 24*time.Hour {
 		return nil, ErrJobUnavailable
 	}
+	var policy *admissionPolicy
+	if cfg.RequireIdentity || cfg.AdmissionLimits != (AdmissionLimits{}) {
+		if cfg.AdmissionLimits == (AdmissionLimits{}) {
+			cfg.AdmissionLimits = DefaultAdmissionLimits()
+		}
+		var err error
+		policy, err = newAdmissionPolicy(cfg.AdmissionLimits)
+		if err != nil {
+			return nil, err
+		}
+	}
 	journal, records, err := openJobJournal(cfg.JournalPath, cfg.MaxJobs)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{github: g, runner: runner, cfg: cfg, journal: journal, records: records, keys: map[string]string{}, queue: make(chan string, cfg.MaxJobs), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s := &Service{admission: policy, github: g, runner: runner, cfg: cfg, journal: journal, records: records, keys: map[string]string{}, queue: make(chan string, cfg.MaxJobs), ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	// Bodies and target sessions are intentionally ephemeral. Restart never
 	// replays work that may have charged the provider.
 	for _, r := range records {
+		if policy != nil && r.State == "failed" {
+			if err := policy.restoreFailure(canonicalAdmissionTarget(r.Identity.RepoID), r.Completed); err != nil {
+				cancel()
+				journal.close()
+				return nil, err
+			}
+		}
 		r.Preview = nil
 		r.Stage = ""
 		r.PollAfterMS = 0
@@ -124,6 +151,12 @@ func (s *Service) persistLocked() error {
 	}
 	return nil
 }
+
+// Failed receipts are durable cooldown tombstones until their original failure
+// window ends, even if ordinary receipt TTL or cache pressure would evict them.
+func (s *Service) retainsFailure(r *jobRecord) bool {
+	return s.admission != nil && r.State == "failed" && s.admission.now().Before(r.Completed.Add(s.admission.limits.FailureCooldown))
+}
 func (s *Service) expireLocked() error {
 	changed := false
 	for id, r := range s.records {
@@ -131,7 +164,7 @@ func (s *Service) expireLocked() error {
 		if completed.IsZero() {
 			completed = r.Created
 		}
-		if !activeState(r.State) && time.Since(completed) > s.cfg.TTL {
+		if !activeState(r.State) && !s.retainsFailure(r) && time.Since(completed) > s.cfg.TTL {
 			delete(s.records, id)
 			changed = true
 			if s.keys[r.key] == id {
@@ -147,6 +180,10 @@ func (s *Service) expireLocked() error {
 func (s *Service) Start(caller context.Context, owner, name string) (Job, error) {
 	if err := caller.Err(); err != nil {
 		return Job{}, err
+	}
+	principal, authenticated := auth.FromContext(caller)
+	if s.cfg.RequireIdentity && !authenticated {
+		return Job{}, ErrJobUnavailable
 	}
 	if !preview.ValidIdentity(owner, name) {
 		return Job{}, ErrSourceUnavailable
@@ -166,9 +203,43 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 		s.mu.Unlock()
 		return Job{}, ErrJobsBusy
 	}
+	target := admissionTarget(owner, name)
+	if s.admission != nil {
+		active, globalActive := 0, 0
+		for _, record := range s.records {
+			if s.retainsFailure(record) {
+				// Known canonical slugs can be rejected before another probe. Unknown
+				// aliases remain rate-bounded and are checked after identity resolution.
+				if admissionTarget(record.Identity.Owner, record.Identity.Name) == target {
+					err := rejectAdmission("target_cooldown", record.Completed.Add(s.admission.limits.FailureCooldown).Sub(s.admission.now()), false)
+					s.mu.Unlock()
+					return Job{}, err
+				}
+				globalActive++
+			}
+			if activeState(record.State) {
+				globalActive++
+				if record.OwnerID == principal.ID {
+					active++
+				}
+			}
+		}
+		if err := s.admission.acquire(principal.ID, target, active, globalActive, s.cfg.MaxJobs); err != nil {
+			s.mu.Unlock()
+			return Job{}, err
+		}
+	}
 	s.pending++
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.pending--; s.mu.Unlock() }()
+	failedProbe, keepTarget := false, false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.pending--
+		if s.admission != nil {
+			s.admission.release(principal.ID, target, failedProbe, keepTarget)
+		}
+	}()
 	// Until admission, a disconnected caller owns no background job. The
 	// probe must stop for either caller cancellation or service shutdown.
 	probeCtx, cancelProbe := context.WithCancel(s.ctx)
@@ -176,6 +247,7 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 	defer stopCaller()
 	inv, err := beginInvestigation(probeCtx, s.github, owner, name, s.cfg.Limits, false)
 	if err != nil {
+		failedProbe = caller.Err() == nil && s.ctx.Err() == nil
 		cancelProbe()
 		return Job{}, err
 	}
@@ -193,7 +265,8 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 	// Detach before transferring ownership; admit rechecks the caller under
 	// its lock. Cancellation after admission must not destroy accepted work.
 	stopCaller()
-	job, created, err := s.admit(caller, inv)
+	job, created, err := s.admit(caller, inv, &target)
+	keepTarget = created
 	keep = created
 	if err == nil && job.State == "ready" {
 		return s.Get(caller, job.ID)
@@ -203,7 +276,7 @@ func (s *Service) Start(caller context.Context, owner, name string) (Job, error)
 
 // admit holds the registry lock only for state changes. Cached source still
 // passes Get's fresh visibility gate after this lock has been released.
-func (s *Service) admit(caller context.Context, inv *Investigation) (Job, bool, error) {
+func (s *Service) admit(caller context.Context, inv *Investigation, target *string) (Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := caller.Err(); err != nil {
@@ -215,7 +288,19 @@ func (s *Service) admit(caller context.Context, inv *Investigation) (Job, bool, 
 	if err := s.expireLocked(); err != nil {
 		return Job{}, false, err
 	}
-	key := jobKey(inv.Snapshot().Identity)
+	principal, authenticated := auth.FromContext(caller)
+	if s.cfg.RequireIdentity && !authenticated {
+		return Job{}, false, ErrJobUnavailable
+	}
+	canonical := canonicalAdmissionTarget(inv.Snapshot().Identity.RepoID)
+	if s.admission != nil {
+		if err := s.admission.checkCooldown(canonical); err != nil {
+			return Job{}, false, err
+		}
+	}
+	// Receipts are caller-owned. A future artifact store may share public content,
+	// but must not share another caller's receipt or admission allowance.
+	key := principal.ID + "\x00" + jobKey(inv.Snapshot().Identity)
 	if id := s.keys[key]; id != "" {
 		if r := s.records[id]; r != nil && (activeState(r.State) || (r.State == "ready" && r.reusable && time.Since(r.Completed) < s.cfg.TTL)) {
 			if r.State == "ready" {
@@ -224,29 +309,40 @@ func (s *Service) admit(caller context.Context, inv *Investigation) (Job, bool, 
 			return cloneJob(r.Job), false, nil
 		}
 	}
-	// Only terminal records may be removed to make room. Removing a receipt
-	// never removes independent spending reservations.
+	// Only terminal records outside a live failure cooldown may be removed.
+	// Spending reservations remain independent of this receipt capacity.
+	var evict *jobRecord
 	if len(s.records) >= s.cfg.MaxJobs {
 		var oldest *jobRecord
 		for _, r := range s.records {
-			if !activeState(r.State) && (oldest == nil || r.Created.Before(oldest.Created)) {
+			if !activeState(r.State) && !s.retainsFailure(r) && (oldest == nil || r.Created.Before(oldest.Created)) {
 				oldest = r
 			}
 		}
 		if oldest == nil {
 			return Job{}, false, ErrJobsBusy
 		}
-		delete(s.records, oldest.ID)
-		if s.keys[oldest.key] == oldest.ID {
-			delete(s.keys, oldest.key)
-		}
+		evict = oldest
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return Job{}, false, ErrJobUnavailable
 	}
+	if s.admission != nil {
+		if err := s.admission.promoteTarget(*target, canonical); err != nil {
+			return Job{}, false, err
+		}
+		*target = canonical
+	}
+	if evict != nil {
+		delete(s.records, evict.ID)
+		if s.keys[evict.key] == evict.ID {
+			delete(s.keys, evict.key)
+		}
+	}
 	id := hex.EncodeToString(raw[:])
-	r := &jobRecord{Job: Job{ID: id, State: "queued", PollAfterMS: 1000}, Identity: inv.Snapshot().Identity, Created: time.Now().UTC(), key: key, session: inv}
+	r := &jobRecord{Job: Job{ID: id, State: "queued", PollAfterMS: 1000}, Identity: inv.Snapshot().Identity, OwnerID: principal.ID, Created: time.Now().UTC(), key: key, session: inv}
+	r.admissionTarget = *target
 	s.records[id] = r
 	s.keys[key] = id
 	if err := s.persistLocked(); err != nil {
@@ -277,7 +373,8 @@ func (s *Service) Get(ctx context.Context, id string) (Job, error) {
 		return Job{}, err
 	}
 	r := s.records[id]
-	if r == nil || s.closed || s.broken {
+	principal, authenticated := auth.FromContext(ctx)
+	if r == nil || s.closed || s.broken || r.OwnerID != principal.ID || (s.cfg.RequireIdentity && (!authenticated || r.OwnerID == "")) {
 		s.mu.Unlock()
 		return Job{}, ErrJobUnavailable
 	}
@@ -365,6 +462,22 @@ func (s *Service) execute(id string) {
 		return
 	}
 	inv := r.session
+	if s.admission != nil && s.admission.coolingDown(r.admissionTarget) {
+		// Another admitted caller's execution failed while this receipt was
+		// queued. Do not dispatch the same target or extend the original cooldown.
+		r.State = "cancelled"
+		r.Stage = ""
+		r.PollAfterMS = 0
+		r.Completed = time.Now().UTC()
+		r.Message = "A recent walkthrough for this repository failed. Try again after the cooldown."
+		r.session = nil
+		s.admission.finish(r.admissionTarget, false)
+		_ = s.persistLocked()
+		s.mu.Unlock()
+		inv.Close()
+		log.Printf("gittok: walkthrough job=%s state=cancelled code=target_cooldown", id)
+		return
+	}
 	r.State = "reading"
 	if err := s.persistLocked(); err != nil {
 		s.mu.Unlock()
@@ -412,6 +525,9 @@ func (s *Service) execute(id string) {
 		r.Preview = &p
 		r.State = "ready"
 		r.reusable = inv.Outcome().Cacheable() && inv.Snapshot().Complete
+	}
+	if s.admission != nil && r.admissionTarget != "" {
+		s.admission.finishAt(r.admissionTarget, r.State == "failed", r.Completed)
 	}
 	code := "accepted"
 	if r.State != "ready" {
@@ -542,6 +658,18 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		if err != nil {
+			var admissionErr *AdmissionError
+			if errors.As(err, &admissionErr) {
+				status := http.StatusTooManyRequests
+				if admissionErr.Capacity {
+					status = http.StatusServiceUnavailable
+				}
+				retry := int((admissionErr.RetryAfter + time.Second - 1) / time.Second)
+				w.Header().Set("Retry-After", strconv.Itoa(retry))
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "Walkthrough admission is temporarily limited.", "code": admissionErr.Code})
+				return
+			}
 			switch {
 			case errors.Is(err, ErrJobsBusy):
 				w.Header().Set("Retry-After", "2")
