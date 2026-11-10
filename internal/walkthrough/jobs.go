@@ -631,14 +631,21 @@ func (s *Service) execute(id string) {
 	r.Stage = ""
 	r.PollAfterMS = 0
 	r.Completed = time.Now().UTC()
-	if err != nil || accepted.ID() == "" || accepted.Identity() != r.Identity || inv.Outcome() == analysis.OutcomeIdentityWithheld || inv.Context().Err() != nil {
+	validResult := err == nil && accepted.ID() != "" && accepted.Identity() == r.Identity && inv.Outcome() != analysis.OutcomeIdentityWithheld && inv.Context().Err() == nil
+	var ready Job
+	if validResult {
+		p := storyPreview(inv.Repo(), accepted, inv.Snapshot().CapturedAt)
+		ready = r.Job
+		ready.Preview, ready.State = &p, "ready"
+		_, err = measureReadyJob(ready)
+	}
+	if !validResult || err != nil {
 		r.State = "failed"
 		r.Message = "A source-grounded walkthrough could not be completed. The source preview is still available."
 		r.Preview = nil
+		r.reusable = false
 	} else {
-		p := storyPreview(inv.Repo(), accepted, inv.Snapshot().CapturedAt)
-		r.Preview = &p
-		r.State = "ready"
+		r.Job = ready
 		r.reusable = inv.Outcome().Cacheable() && inv.Snapshot().Complete
 	}
 
@@ -806,7 +813,16 @@ func (s *Service) Handler() http.Handler {
 			}
 			return
 		}
-		if r.Method == http.MethodPost && job.State != "ready" {
+		if job.State == "ready" {
+			encoded, err := encodeReadyJob(job)
+			if err != nil {
+				fail(http.StatusServiceUnavailable, "Walkthrough generation is temporarily unavailable.")
+				return
+			}
+			_, _ = w.Write(encoded)
+			return
+		}
+		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusAccepted)
 		}
 		_ = json.NewEncoder(w).Encode(job)
