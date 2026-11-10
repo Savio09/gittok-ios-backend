@@ -3,7 +3,6 @@ package crawler
 import (
 	"strings"
 
-	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	toml "github.com/pelletier/go-toml/v2"
 )
 
@@ -134,39 +133,6 @@ func cargoDep(m cargoManifest, wants []string) (cargoDependency, bool) {
 		}
 	}
 	return cargoDependency{}, false
-}
-
-func (d cargoDependency) observation(manifest, role string) Observation {
-	field, value := d.field, ""
-	if d.name != d.key {
-		field = append(append([]string(nil), field...), "package")
-		value = d.name
-	}
-	return fieldObs(manifest, field, value, "a binary target depends on \""+d.name+"\" ("+role+")")
-}
-
-func (ix *repoIndex) cargoRuntimeUncertainty() bool {
-	unresolved := false
-	for _, d := range cargoRuntimeDependencies(ix.cargoM) {
-		reason := ""
-		switch {
-		case d.malformed:
-			reason = "has an unsupported runtime dependency declaration"
-		case d.inherited:
-			reason = "inherits a workspace dependency whose package identity was not resolved"
-		case d.conditional:
-			for _, want := range rustServerDeps {
-				if strings.EqualFold(d.name, want) {
-					reason = "declares a conditional web-framework dependency whose target or feature activation was not evaluated"
-				}
-			}
-		}
-		if reason != "" {
-			unresolved = true
-			ix.block(apimodel.KindBackend, ix.cargo.path+" "+reason+" ("+strings.Join(d.field, ".")+")")
-		}
-	}
-	return unresolved
 }
 
 // Cargo's implicit binary entries are direct files or main.rs in one named
