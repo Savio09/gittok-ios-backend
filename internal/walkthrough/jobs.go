@@ -676,26 +676,18 @@ func (s *Service) execute(id string) {
 	_ = s.persistLocked()
 }
 func storyPreview(repo githubclient.Repo, a Accepted, captured time.Time) apimodel.RepoPreview {
-	sections := a.Sections()
-	description := ""
-	for _, section := range sections {
-		if section.Kind == apimodel.SectionIdea {
-			description = section.Body
-			break
-		}
-	}
-	if description == "" && len(sections) > 0 {
-		description = sections[0].Body
-	}
-	// Reuse the existing provider-value checks for card metadata. Stable GitHub
-	// numeric identity belongs to job ownership; the public card keeps its
-	// existing owner/name ID across source and story presentations.
+	return attachNarrative(legacyPreviewFrame(repo, captured), a.Sections())
+}
+
+// legacyPreviewFrame preserves the current card metadata projection without
+// activating SourceContext. Investigation owns immutable repo/capture inputs;
+// Verify checks current public identity without replacing those observations.
+func legacyPreviewFrame(repo githubclient.Repo, captured time.Time) apimodel.RepoPreview {
 	p := preview.Build(preview.Input{Repo: repo, CapturedAt: captured})
-	p.Presentation = "walkthrough"
-	p.Description = description
-	p.Sections = sections
+	p.Presentation, p.Description, p.Sections = "walkthrough", "", nil
 	return p
 }
+
 func (s *Service) Close() error {
 	s.mu.Lock()
 	if s.closed {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	"github.com/Savio09/gittok-ios-backend/internal/generation"
 )
 
@@ -122,7 +123,7 @@ func parseReview(response responseEnvelope, draft Draft) (Review, error) {
 	return review, nil
 }
 
-func (e *Engine) review(ctx context.Context, jobID string, inv *Investigation, bundle Bundle, draft Draft, budget *engineBudget, stage func(string)) (Accepted, error) {
+func (e *Engine) review(ctx context.Context, jobID string, inv *Investigation, bundle Bundle, draft Draft, frame apimodel.RepoPreview, budget *engineBudget, stage func(string)) (Accepted, error) {
 	firstReviewCap := 0
 	if e.cfg.MaxRevisions == 1 {
 		firstReviewCap = min(4096, e.cfg.MaxOutputTokens/6)
@@ -144,7 +145,7 @@ func (e *Engine) review(ctx context.Context, jobID string, inv *Investigation, b
 		return Accepted{}, err
 	}
 	if !review.Accepted && e.cfg.MaxRevisions == 1 {
-		draft, review, err = e.revise(ctx, jobID, bundle, draft, review, budget, stage)
+		draft, review, err = e.revise(ctx, jobID, bundle, draft, review, frame, budget, stage)
 		if err != nil {
 			return Accepted{}, err
 		}
@@ -165,7 +166,7 @@ func (e *Engine) review(ctx context.Context, jobID string, inv *Investigation, b
 	return accepted, nil
 }
 
-func (e *Engine) revise(ctx context.Context, jobID string, bundle Bundle, original Draft, feedback Review, budget *engineBudget, stage func(string)) (Draft, Review, error) {
+func (e *Engine) revise(ctx context.Context, jobID string, bundle Bundle, original Draft, feedback Review, frame apimodel.RepoPreview, budget *engineBudget, stage func(string)) (Draft, Review, error) {
 	encoded, err := json.Marshal(feedback)
 	if err != nil || len(encoded) > 32<<10 {
 		return Draft{}, Review{}, ErrStoryRejected
@@ -239,7 +240,11 @@ func (e *Engine) revise(ctx context.Context, jobID string, bundle Bundle, origin
 	if err != nil {
 		return Draft{}, Review{}, err
 	}
-	if err := validateGeneratedDraft(bundle, draft); err != nil {
+	sections, err := renderGeneratedDraft(bundle, draft)
+	if err != nil {
+		return Draft{}, Review{}, ErrStoryRejected
+	}
+	if err := measureLegacyCandidate(frame, sections); err != nil {
 		return Draft{}, Review{}, ErrStoryRejected
 	}
 	request, err = e.reviewRequest(bundle, draft, reviewCap)

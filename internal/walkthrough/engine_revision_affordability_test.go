@@ -110,7 +110,7 @@ func TestRevisionPairFitsRealisticPricesAndUnchangedHalfDollarJobCap(t *testing.
 		t.Fatal(err)
 	}
 	budget := engineBudget{calls: 2, input: 20000, output: 1500, spent: 100000}
-	_, accepted, err := engine.revise(context.Background(), "priced-pair", inv.Snapshot(), draft, revisionRejected(review), &budget, func(string) {})
+	_, accepted, err := engine.revise(context.Background(), "priced-pair", inv.Snapshot(), draft, revisionRejected(review), legacyPreviewFrame(inv.Repo(), inv.Snapshot().CapturedAt), &budget, func(string) {})
 	if err != nil || !accepted.Accepted || calls != 2 || budget.spent > cfg.MaxJobMicros {
 		t.Fatalf("affordable pair refused or exceeded the job cap: %v calls=%d spent=%d", err, calls, budget.spent)
 	}
@@ -130,7 +130,7 @@ func TestUnfundedPricedRevisionPairMakesNoHTTPCallsOrReservations(t *testing.T) 
 		t.Fatal(err)
 	}
 	budget := engineBudget{calls: 2, input: 20000, output: 1500, spent: 350000}
-	_, _, err = engine.revise(context.Background(), "unfunded-priced-pair", inv.Snapshot(), draft, revisionRejected(review), &budget, func(string) {})
+	_, _, err = engine.revise(context.Background(), "unfunded-priced-pair", inv.Snapshot(), draft, revisionRejected(review), legacyPreviewFrame(inv.Repo(), inv.Snapshot().CapturedAt), &budget, func(string) {})
 	if !errors.Is(err, ErrGenerationBudget) || calls != 0 {
 		t.Fatalf("unfunded correction paid a call: %v calls=%d", err, calls)
 	}
@@ -184,7 +184,7 @@ func TestPricedCorrectionExceedingReservedReviewBodyCannotPayFinalReview(t *test
 		t.Fatal("control must fit absolute review cap but exceed affordable pair bound")
 	}
 	budget := engineBudget{calls: 2, input: 20000, output: 1500, spent: 200000}
-	_, _, err = engine.revise(context.Background(), "priced-oversize", inv.Snapshot(), original, revisionRejected(review), &budget, func(string) {})
+	_, _, err = engine.revise(context.Background(), "priced-oversize", inv.Snapshot(), original, revisionRejected(review), legacyPreviewFrame(inv.Repo(), inv.Snapshot().CapturedAt), &budget, func(string) {})
 	if !errors.Is(err, ErrGenerationBudget) || calls != 1 {
 		t.Fatalf("unreserved review was paid or useful rewrite never attempted: %v calls=%d", err, calls)
 	}
