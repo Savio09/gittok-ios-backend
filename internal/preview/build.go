@@ -30,7 +30,7 @@ type Input struct {
 // BuilderVersion identifies the preview builder's output semantics. Bump it
 // whenever ranking, schema or claim wording changes, so stored previews built
 // by an older builder are never served as current.
-const BuilderVersion = 5
+const BuilderVersion = 6
 
 // Build is pure: no GitHub requests, environment, model calls or current clock.
 func Build(in Input) apimodel.RepoPreview {
@@ -53,7 +53,7 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 	if !ValidIdentity(r.Owner, r.Name) {
 		return apimodel.RepoPreview{Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted}
 	}
-	p := apimodel.RepoPreview{ID: r.Owner + "/" + r.Name, Owner: r.Owner, Name: r.Name, Slug: r.Owner + "/" + r.Name, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted, GitHubURL: repoURL(r)}
+	p := apimodel.RepoPreview{ID: r.Owner + "/" + r.Name, GitHubID: r.ID, Owner: r.Owner, Name: r.Name, Slug: r.Owner + "/" + r.Name, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted, GitHubURL: repoURL(r)}
 	classification := crawler.ClassifyContext(ctx, in.Inspection)
 	if ctx.Err() != nil {
 		return metadataOnly()

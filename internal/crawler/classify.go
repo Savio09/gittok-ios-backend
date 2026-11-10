@@ -190,6 +190,9 @@ func (ix *repoIndex) blockUninspectedManifests() {
 	unparsed(ix.pyproj, ix.pyOK)
 	unparsed(ix.cargo, ix.cargoOK)
 	unparsed(ix.goMod, ix.goModOK)
+	if ix.pubspec.state == StateTruncated {
+		ix.block(apimodel.KindMobile, ix.st.describe(ix.pubspec.path)+"; YAML declarations were withheld because their scalar boundaries are unknown")
+	}
 }
 
 // scope is the directory-hint rank of a path within this component (see
@@ -272,8 +275,11 @@ func (ix *repoIndex) blockUninspectedPythonDependencies() {
 	if ix.pyHasProject && ix.pyProj.dynamicDependencies() {
 		ix.block(apimodel.KindBackend, ix.pyproj.path+" declares its dependencies dynamic; they are computed at build time and were not evaluated")
 	}
+	if ix.reqs.state == StateTruncated {
+		ix.block(apimodel.KindBackend, ix.st.describe(ix.reqs.path)+"; a framework requirement may lie in the unread remainder")
+	}
 	if ix.reqs.readable() {
-		_, unsupported := parseRequirements(ix.reqs.content)
+		_, unsupported := parseRequirements(completeRequirementContent(ix.reqs.content, ix.reqs.complete()))
 		for _, u := range unsupported {
 			ix.block(apimodel.KindBackend, ix.reqs.path+" "+u)
 		}
@@ -411,7 +417,7 @@ func detectMobile(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	}
 	// Flutter projects declare a Flutter SDK dependency in pubspec.yaml — read
 	// from the parsed dependency tables, so the word in a comment does not count.
-	if ix.pubspec.readable() {
+	if ix.pubspec.complete() {
 		if table := pubspecFlutterTable(ix.pubspec.content); table != "" {
 			groups = append(groups, evidenceGroup{fieldObs(ix.pubspec.path, []string{table, "flutter"}, "", "declares a Flutter SDK dependency in "+table+" (mobile)")})
 		}
@@ -577,7 +583,7 @@ func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	// listens on it. It is kept as supporting context beside independent backend
 	// evidence and otherwise surfaced as a note; it never decides the role.
 	if ix.docker.readable() {
-		if start, end, port := dockerExposeSpan(ix.docker.content); port != "" {
+		if start, end, port := dockerExposeSpan(ix.docker.content, ix.docker.complete()); port != "" {
 			if len(groups) > 0 {
 				groups = append(groups, evidenceGroup{contextObs(spanObs(ix.docker.path, start, end, "", constructDockerExpose, "declares EXPOSE "+port+" (a deployment port the image declares; not observed listening)"))})
 			} else {
@@ -1194,10 +1200,28 @@ func (ix *repoIndex) pyServerObservation() (Observation, bool) {
 
 // dockerExposeSpan returns the byte span of the first EXPOSE instruction in a
 // Dockerfile and the first port it declares; port is "" when there is none.
-func dockerExposeSpan(dockerfile string) (start, end int, port string) {
+// Continued instructions are withheld rather than interpreting a partial port.
+// Either Docker escape character is treated conservatively as a continuation;
+// parsing directives is not needed to establish an ordinary single-line EXPOSE.
+func dockerExposeSpan(dockerfile string, complete bool) (start, end int, port string) {
+	if !complete {
+		// The final physical line may end midway through the declared port.
+		dockerfile = dockerfile[:strings.LastIndexByte(dockerfile, '\n')+1]
+	}
 	offset := 0
+	continued := false
 	for line := range strings.SplitSeq(dockerfile, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			offset += len(line) + 1
+			continue // comments/empty lines do not terminate a continued instruction
+		}
+		wasContinued := continued
+		continued = strings.HasSuffix(trimmed, "\\") || strings.HasSuffix(trimmed, "`")
+		if wasContinued || continued {
+			offset += len(line) + 1
+			continue
+		}
 		if fields := strings.Fields(trimmed); len(fields) >= 2 && strings.EqualFold(fields[0], "EXPOSE") {
 			s := offset + strings.Index(line, trimmed)
 			return s, s + len(trimmed), fields[1]

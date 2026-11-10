@@ -22,7 +22,7 @@ import (
 // goFile is what the classifier knows about one read Go source: its package
 // clause, whether it was read in full and parsed, and what it imports. The
 // package clause sits at the top of the file, so it is usually known even for a
-// clipped or broken file; a *positive* fact read from a partial file is real,
+// clipped or broken file; a *positive* fact with an observed token boundary is real,
 // but an absence inside it is only trustworthy when complete and parsed.
 type goFile struct {
 	path     string
@@ -73,6 +73,11 @@ func analyzeGoFile(f SourceFile) goFile {
 			g.pkg = pf.Name.Name
 			g.pkgStart, g.pkgEnd = pfset.Position(pf.Name.Pos()).Offset, pfset.Position(pf.Name.End()).Offset
 		}
+	}
+	// EOF terminates an identifier only when the source was read in full.
+	// A clipped "package main" may actually continue as "package mainlib".
+	if f.Truncated && g.pkgEnd == len(f.Content) {
+		g.pkg, g.pkgStart, g.pkgEnd = "", 0, 0
 	}
 	return g
 }

@@ -276,10 +276,13 @@ func manifestDeps(m manifestRef) []depDecl {
 			}
 		}
 	case kindRequirements:
-		for _, line := range pyRequirementLines(m.content) {
+		for _, line := range pyRequirementLines(completeRequirementContent(m.content, m.complete())) {
 			add("requirements", pyDistName(line), line)
 		}
 	case kindPubspec:
+		if !m.complete() {
+			return nil // YAML scalar completeness is unknown at a byte boundary.
+		}
 		var p pubspec
 		if yaml.Unmarshal([]byte(m.content), &p) == nil {
 			for _, n := range sortedKeys(p.Dependencies) {

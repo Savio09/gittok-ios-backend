@@ -109,6 +109,21 @@ func pyDistName(spec string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+// completeRequirementContent discards a clipped final logical line. A valid
+// token at EOF can still be a prefix of the original name or specification.
+// Join continuations first so a complete physical line cannot publish part of
+// an unfinished logical declaration. Fully read files need no final newline.
+func completeRequirementContent(content string, complete bool) string {
+	if complete {
+		return content
+	}
+	content = strings.ReplaceAll(strings.ReplaceAll(content, "\\\r\n", ""), "\\\n", "")
+	if end := strings.LastIndexByte(content, '\n'); end >= 0 {
+		return content[:end+1]
+	}
+	return ""
+}
+
 // parseRequirements reads a requirements.txt within a bounded, documented
 // subset: one PEP 508 requirement per line, with extras, version specifiers,
 // environment markers and direct "name @ url" references. Comments, blank lines
