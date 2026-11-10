@@ -674,6 +674,7 @@ func controlCheckpointFixture(s controlSnapshot) *controlAccountingCheckpoint {
 func TestControlCheckpointCanonicalOwnership(t *testing.T) {
 	s := controlSnapshotFixture()
 	s.Accounting = controlCheckpointFixture(s)
+	s.Accounting.Entries[0].GlobalReviewRequired = true
 	s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: strings.Repeat("a", 64), MaximumMicros: 30, ActualMicros: 10, Settled: true})
 	before, _ := json.Marshal(s)
 	data, err := encodeControlSnapshot(s)
@@ -694,6 +695,7 @@ func TestControlCheckpointCanonicalOwnership(t *testing.T) {
 	copy := cloneControlSnapshot(s)
 	copy.Accounting.OwnerStartRevision = 2
 	copy.Accounting.Entries[0].ReviewRequired = false
+	copy.Accounting.Entries[0].GlobalReviewRequired = false
 	after, _ = json.Marshal(s)
 	if !bytes.Equal(before, after) {
 		t.Fatal("checkpoint aliases cloned snapshot")
@@ -733,6 +735,10 @@ func TestControlCheckpointRejectsInvalidObservations(t *testing.T) {
 			s.Accounting.Entries[0].Settled = true
 			s.Accounting.Entries[0].ActualMicros = 21
 		},
+		"global without review": func(s *controlSnapshot) {
+			s.Accounting.Entries[0].ReviewRequired = false
+			s.Accounting.Entries[0].GlobalReviewRequired = true
+		},
 		"unsettled actual": func(s *controlSnapshot) { s.Accounting.Entries[0].ActualMicros = 1 },
 		"count": func(s *controlSnapshot) {
 			for n := 1; n <= 4096; n++ {
@@ -771,7 +777,7 @@ func TestControlCheckpointMaximumEncodedBound(t *testing.T) {
 	s.Accounting.Entries = []controlAccountingObservation{}
 	empty, _ := json.Marshal(s.Accounting)
 	for n := 0; n < maxControlRecords; n++ {
-		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: fmt.Sprintf("%064x", n), MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true, ReviewRequired: false})
+		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: fmt.Sprintf("%064x", n), MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true, ReviewRequired: true, GlobalReviewRequired: true})
 	}
 	row, _ := json.Marshal(s.Accounting.Entries[0])
 	raw, _ := json.Marshal(s.Accounting)
@@ -900,7 +906,7 @@ func TestControlCheckpointAggregateGrowthBudget(t *testing.T) {
 	s.Accounting.Entries = nil
 	for n := 0; n < maxControlRecords; n++ {
 		key := fmt.Sprintf("%064x", n)
-		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: key, MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true})
+		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: key, MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true, ReviewRequired: true, GlobalReviewRequired: true})
 		s.Migration.UnmappedKeys = append(s.Migration.UnmappedKeys, key)
 	}
 	after, err := encodeControlSnapshot(s)
@@ -916,5 +922,52 @@ func TestControlCheckpointAggregateGrowthBudget(t *testing.T) {
 	}
 	if _, err := encodeControlSnapshot(s); err != errControlCapacity {
 		t.Fatalf("mixed future growth oversubscribed: %v", err)
+	}
+}
+
+func TestControlCheckpointGlobalReviewCanonicalCompatibility(t *testing.T) {
+	s := controlSnapshotFixture()
+	s.Accounting = controlCheckpointFixture(s)
+	old, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(old, []byte("global_review_required")) {
+		t.Fatal("absent global scope changed prior checkpoint encoding")
+	}
+	decoded, err := decodeControlSnapshot(old)
+	if err != nil || decoded.Accounting.Entries[0].GlobalReviewRequired {
+		t.Fatalf("prior checkpoint decode: %v", err)
+	}
+	s.Accounting.Entries[0].GlobalReviewRequired = true
+	global, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeControlSnapshot(global)
+	if err != nil || !got.Accounting.Entries[0].GlobalReviewRequired {
+		t.Fatalf("global round trip: %v", err)
+	}
+	// A false optional flag has one canonical representation: absent.
+	var envelope struct {
+		Snapshot json.RawMessage `json:"snapshot"`
+		SHA256   string          `json:"sha256"`
+	}
+	if err := json.Unmarshal(old, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	envelope.Snapshot = bytes.Replace(envelope.Snapshot, []byte(`"review_required":true`), []byte(`"review_required":true,"global_review_required":false`), 1)
+	envelope.SHA256 = sha256Digest(envelope.Snapshot)
+	noncanonical, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeControlSnapshot(noncanonical); err == nil {
+		t.Fatal("accepted explicitly encoded false flag")
+	}
+	s.Accounting.Entries[0].GlobalReviewRequired = false
+	restored, err := encodeControlSnapshot(s)
+	if err != nil || !bytes.Equal(old, restored) {
+		t.Fatal("optional flag changed prior canonical bytes")
 	}
 }

@@ -56,11 +56,12 @@ type controlAccountingCheckpoint struct {
 	Entries            []controlAccountingObservation `json:"entries"`
 }
 type controlAccountingObservation struct {
-	Key            string `json:"key"`
-	MaximumMicros  int64  `json:"maximum_micros"`
-	ActualMicros   int64  `json:"actual_micros"`
-	Settled        bool   `json:"settled"`
-	ReviewRequired bool   `json:"review_required"`
+	Key                  string `json:"key"`
+	MaximumMicros        int64  `json:"maximum_micros"`
+	ActualMicros         int64  `json:"actual_micros"`
+	Settled              bool   `json:"settled"`
+	ReviewRequired       bool   `json:"review_required"`
+	GlobalReviewRequired bool   `json:"global_review_required,omitempty"`
 }
 type controlIntent struct {
 	ID                 string                     `json:"id"`
@@ -404,7 +405,7 @@ func validateControlAccounting(a *controlAccountingCheckpoint, s controlSnapshot
 	}
 	keys := make(map[string]bool, len(a.Entries))
 	for _, row := range a.Entries {
-		if !validSHA256Digest(row.Key) || keys[row.Key] || row.MaximumMicros <= 0 || row.ActualMicros < 0 || row.ActualMicros > row.MaximumMicros || !row.Settled && row.ActualMicros != 0 {
+		if !validSHA256Digest(row.Key) || keys[row.Key] || row.MaximumMicros <= 0 || row.ActualMicros < 0 || row.ActualMicros > row.MaximumMicros || !row.Settled && row.ActualMicros != 0 || row.GlobalReviewRequired && !row.ReviewRequired {
 			return errControlSnapshot
 		}
 		keys[row.Key] = true
