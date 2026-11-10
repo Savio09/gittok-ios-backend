@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	maxControlBytes          = 8 << 20
-	maxControlIntentBytes    = 8 << 10
-	maxControlExecutionBytes = 64 << 10
-	maxControlAuditBytes     = 1 << 20
-	controlEmergencyBytes    = 64 << 10
-	maxControlRecords        = 4096
+	maxControlBytes           = 8 << 20
+	maxControlIntentBytes     = 8 << 10
+	maxControlExecutionBytes  = 64 << 10
+	maxControlAuditBytes      = 1 << 20
+	maxControlAccountingBytes = 1 << 20
+	controlEmergencyBytes     = 64 << 10
+	maxControlRecords         = 4096
 )
 
 var (
@@ -33,14 +34,33 @@ var (
 // These records hold observations and durable identity, never live dispatch
 // capabilities. No runtime constructor or workflow mutation exists in this slice.
 type controlSnapshot struct {
-	Version         int                   `json:"version"`
-	StoreID         string                `json:"store_id"`
-	Revision        uint64                `json:"revision"`
-	LedgerID        string                `json:"ledger_id"`
-	ArtifactStoreID string                `json:"artifact_store_id"`
-	Intents         []controlIntent       `json:"intents"`
-	Executions      []controlExecution    `json:"executions"`
-	Migration       legacyAccountingAudit `json:"migration"`
+	Version         int                          `json:"version"`
+	StoreID         string                       `json:"store_id"`
+	Revision        uint64                       `json:"revision"`
+	LedgerID        string                       `json:"ledger_id"`
+	ArtifactStoreID string                       `json:"artifact_store_id"`
+	Intents         []controlIntent              `json:"intents"`
+	Executions      []controlExecution           `json:"executions"`
+	Migration       legacyAccountingAudit        `json:"migration"`
+	Accounting      *controlAccountingCheckpoint `json:"accounting,omitempty"`
+}
+
+// The current accounting observation is replaceable; Migration remains the
+// immutable historical audit. Neither record grants dispatch authority.
+type controlAccountingCheckpoint struct {
+	Version            int                            `json:"version"`
+	LedgerID           string                         `json:"ledger_id"`
+	WindowID           string                         `json:"window_id"`
+	InventorySHA256    string                         `json:"inventory_sha256"`
+	OwnerStartRevision uint64                         `json:"owner_start_revision"`
+	Entries            []controlAccountingObservation `json:"entries"`
+}
+type controlAccountingObservation struct {
+	Key            string `json:"key"`
+	MaximumMicros  int64  `json:"maximum_micros"`
+	ActualMicros   int64  `json:"actual_micros"`
+	Settled        bool   `json:"settled"`
+	ReviewRequired bool   `json:"review_required"`
 }
 type controlIntent struct {
 	ID                 string                     `json:"id"`
@@ -129,7 +149,7 @@ func validateControlCall(c controlCall) error {
 		return errControlSnapshot
 	}
 	switch c.Disposition {
-	case "planned", "reserved", "unknown":
+	case "planned", "reserved", "unknown", "not_reserved":
 		if c.ActualMicros != nil {
 			return errControlSnapshot
 		}
@@ -284,18 +304,24 @@ func validateControlExecution(e controlExecution) error {
 	}
 	ordinals := map[int]bool{}
 	remaining := e.MaxGenerationMicros
-	known := true
+	allSettled, accountingFinal := true, true
 	for _, c := range e.Calls {
 		if validateControlCall(c) != nil || ordinals[c.Ordinal] || c.Ordinal > e.MaxCalls || c.MaximumMicros > remaining {
 			return errControlSnapshot
 		}
 		ordinals[c.Ordinal] = true
 		remaining -= c.MaximumMicros
-		known = known && c.Disposition == "settled"
+		// Proven absence can close an abandoned execution's accounting, but
+		// cannot justify publishing work that never incurred a verified call.
+		if c.Disposition == "not_reserved" && (active || e.State == executionReady) {
+			return errControlSnapshot
+		}
+		allSettled = allSettled && c.Disposition == "settled"
+		accountingFinal = accountingFinal && (c.Disposition == "settled" || c.Disposition == "not_reserved")
 	}
 	if e.Publication != nil {
 		p := e.Publication
-		if (e.State != executionPublishing && e.State != executionReady) || !known || !e.Eligible || p.ExecutionID != e.ID || p.Generation != e.Generation || !validArtifactID(p.ArtifactID) || !validSHA256Digest(p.PayloadSHA256) || p.VisibilityGeneration == 0 || !validControlTime(p.Deadline) || !p.Deadline.After(e.Started) {
+		if (e.State != executionPublishing && e.State != executionReady) || !allSettled || !e.Eligible || p.ExecutionID != e.ID || p.Generation != e.Generation || !validArtifactID(p.ArtifactID) || !validSHA256Digest(p.PayloadSHA256) || p.VisibilityGeneration == 0 || !validControlTime(p.Deadline) || !p.Deadline.After(e.Started) {
 			return errControlSnapshot
 		}
 	}
@@ -313,10 +339,10 @@ func validateControlExecution(e controlExecution) error {
 	if err != nil || len(raw) > maxControlExecutionBytes || e.GrowthCeiling < len(raw) || e.GrowthCeiling > maxControlExecutionBytes {
 		return errControlSnapshot
 	}
-	// Terminal lifecycle does not make accounting immutable. Every unsettled
-	// plan can still acquire verified settlement evidence; keep its full growth
-	// ceiling until all calls are settled and terminal compaction is committed.
-	if (active || !known) && e.GrowthCeiling != maxControlExecutionBytes {
+	// Terminal lifecycle alone does not make accounting immutable. Keep full
+	// growth until each call is settled or proven never reserved, so future
+	// verified settlement still fits before terminal compaction is committed.
+	if (active || !accountingFinal) && e.GrowthCeiling != maxControlExecutionBytes {
 		return errControlSnapshot
 	}
 	return nil
@@ -369,8 +395,28 @@ func validateControlAudit(a legacyAccountingAudit, ledgerID string) error {
 	}
 	return nil
 }
+func validateControlAccounting(a *controlAccountingCheckpoint, s controlSnapshot) error {
+	if a == nil {
+		return nil
+	}
+	if a.Version != 1 || a.LedgerID != s.LedgerID || a.LedgerID != s.Migration.LedgerID || a.WindowID != s.Migration.WindowID || !validSHA256Digest(a.InventorySHA256) || a.OwnerStartRevision == 0 || a.OwnerStartRevision > s.Revision || len(a.Entries) > maxControlRecords {
+		return errControlSnapshot
+	}
+	keys := make(map[string]bool, len(a.Entries))
+	for _, row := range a.Entries {
+		if !validSHA256Digest(row.Key) || keys[row.Key] || row.MaximumMicros <= 0 || row.ActualMicros < 0 || row.ActualMicros > row.MaximumMicros || !row.Settled && row.ActualMicros != 0 {
+			return errControlSnapshot
+		}
+		keys[row.Key] = true
+	}
+	raw, err := json.Marshal(a)
+	if err != nil || len(raw) > maxControlAccountingBytes {
+		return errControlSnapshot
+	}
+	return nil
+}
 func validateControlSnapshot(s controlSnapshot) error {
-	if s.Version != 3 || !validArtifactID(s.StoreID) || s.Revision == 0 || !validArtifactID(s.LedgerID) || !validArtifactID(s.ArtifactStoreID) || len(s.Intents) > maxControlRecords || len(s.Executions) > maxControlRecords || validateControlAudit(s.Migration, s.LedgerID) != nil {
+	if s.Version != 3 || !validArtifactID(s.StoreID) || s.Revision == 0 || !validArtifactID(s.LedgerID) || !validArtifactID(s.ArtifactStoreID) || len(s.Intents) > maxControlRecords || len(s.Executions) > maxControlRecords || validateControlAudit(s.Migration, s.LedgerID) != nil || validateControlAccounting(s.Accounting, s) != nil {
 		return errControlSnapshot
 	}
 	executions := map[string]controlExecution{}
@@ -462,6 +508,11 @@ func cloneControlSnapshot(s controlSnapshot) controlSnapshot {
 			e.Publication = &v
 		}
 	}
+	if s.Accounting != nil {
+		a := *s.Accounting
+		a.Entries = append([]controlAccountingObservation(nil), a.Entries...)
+		s.Accounting = &a
+	}
 	s.Migration.UnmappedKeys = append([]string(nil), s.Migration.UnmappedKeys...)
 	s.Migration.Sources = append([]legacySourceBarrier(nil), s.Migration.Sources...)
 	for n := range s.Migration.Sources {
@@ -480,6 +531,9 @@ func encodeControlSnapshot(input controlSnapshot) ([]byte, error) {
 		e := &s.Executions[n]
 		sort.Slice(e.Calls, func(i, j int) bool { return e.Calls[i].Ordinal < e.Calls[j].Ordinal })
 		sort.Slice(e.Attempts, func(i, j int) bool { return e.Attempts[i].PathSHA256 < e.Attempts[j].PathSHA256 })
+	}
+	if s.Accounting != nil {
+		sort.Slice(s.Accounting.Entries, func(i, j int) bool { return s.Accounting.Entries[i].Key < s.Accounting.Entries[j].Key })
 	}
 	sort.Strings(s.Migration.UnmappedKeys)
 	for n := range s.Migration.Sources {
@@ -505,6 +559,12 @@ func encodeControlSnapshot(input controlSnapshot) ([]byte, error) {
 	remaining := maxControlBytes - len(encoded) - controlEmergencyBytes - 1024
 	audit, _ := json.Marshal(s.Migration)
 	remaining -= maxControlAuditBytes - len(audit)
+	// Old v3 snapshots remain readable at their accepted capacity. Upgrading
+	// to a checkpoint must reserve its full bounded future growth atomically.
+	if s.Accounting != nil {
+		accounting, _ := json.Marshal(s.Accounting)
+		remaining -= maxControlAccountingBytes - len(accounting)
+	}
 	for _, i := range s.Intents {
 		raw, _ := json.Marshal(i)
 		remaining -= i.GrowthCeiling - len(raw)
@@ -588,7 +648,7 @@ func boundedControlJSON(data []byte) bool {
 		case '[':
 			limit := 0
 			switch field {
-			case "intents", "executions", "UnmappedKeys", "Keys":
+			case "intents", "executions", "UnmappedKeys", "Keys", "entries":
 				limit = 4096
 			case "Sources", "attempts":
 				limit = 128

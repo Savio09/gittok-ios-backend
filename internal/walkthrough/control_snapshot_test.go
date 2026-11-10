@@ -666,3 +666,255 @@ func TestControlCancelledInterestCannotRebindRetainedArtifact(t *testing.T) {
 		}
 	})
 }
+
+func controlCheckpointFixture(s controlSnapshot) *controlAccountingCheckpoint {
+	return &controlAccountingCheckpoint{Version: 1, LedgerID: s.LedgerID, WindowID: s.Migration.WindowID, InventorySHA256: strings.Repeat("e", 64), OwnerStartRevision: s.Revision, Entries: []controlAccountingObservation{{Key: strings.Repeat("f", 64), MaximumMicros: 20, ReviewRequired: true}}}
+}
+
+func TestControlCheckpointCanonicalOwnership(t *testing.T) {
+	s := controlSnapshotFixture()
+	s.Accounting = controlCheckpointFixture(s)
+	s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: strings.Repeat("a", 64), MaximumMicros: 30, ActualMicros: 10, Settled: true})
+	before, _ := json.Marshal(s)
+	data, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeControlSnapshot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Accounting.Entries[0].Key != strings.Repeat("a", 64) {
+		t.Fatal("checkpoint not canonical")
+	}
+	after, _ := json.Marshal(s)
+	if !bytes.Equal(before, after) {
+		t.Fatal("encoder mutated input")
+	}
+	copy := cloneControlSnapshot(s)
+	copy.Accounting.OwnerStartRevision = 2
+	copy.Accounting.Entries[0].ReviewRequired = false
+	after, _ = json.Marshal(s)
+	if !bytes.Equal(before, after) {
+		t.Fatal("checkpoint aliases cloned snapshot")
+	}
+	got.Accounting.Entries[0].MaximumMicros = 1
+	after, _ = json.Marshal(s)
+	if !bytes.Equal(before, after) {
+		t.Fatal("decoder aliases input")
+	}
+	for name, bad := range map[string][]byte{
+		"unknown":   bytes.Replace(data, []byte(`"review_required":true`), []byte(`"review_required":true,"extra":1`), 1),
+		"alias":     bytes.Replace(data, []byte(`"settled":false`), []byte(`"ſettled":false`), 1),
+		"duplicate": bytes.Replace(data, []byte(`"owner_start_revision":1`), []byte(`"owner_start_revision":1,"owner_start_revision":1`), 1),
+		"checksum":  bytes.Replace(data, []byte(`"review_required":true`), []byte(`"review_required":false`), 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := decodeControlSnapshot(bad); err == nil {
+				t.Fatal("accepted noncanonical checkpoint")
+			}
+		})
+	}
+}
+
+func TestControlCheckpointRejectsInvalidObservations(t *testing.T) {
+	for name, change := range map[string]func(*controlSnapshot){
+		"version":         func(s *controlSnapshot) { s.Accounting.Version = 2 },
+		"ledger":          func(s *controlSnapshot) { s.Accounting.LedgerID = strings.Repeat("a", 32) },
+		"window":          func(s *controlSnapshot) { s.Accounting.WindowID = "another" },
+		"digest":          func(s *controlSnapshot) { s.Accounting.InventorySHA256 = "bad" },
+		"owner zero":      func(s *controlSnapshot) { s.Accounting.OwnerStartRevision = 0 },
+		"owner future":    func(s *controlSnapshot) { s.Accounting.OwnerStartRevision = s.Revision + 1 },
+		"key":             func(s *controlSnapshot) { s.Accounting.Entries[0].Key = strings.Repeat("A", 64) },
+		"duplicate key":   func(s *controlSnapshot) { s.Accounting.Entries = append(s.Accounting.Entries, s.Accounting.Entries[0]) },
+		"zero maximum":    func(s *controlSnapshot) { s.Accounting.Entries[0].MaximumMicros = 0 },
+		"negative actual": func(s *controlSnapshot) { s.Accounting.Entries[0].ActualMicros = -1 },
+		"over maximum": func(s *controlSnapshot) {
+			s.Accounting.Entries[0].Settled = true
+			s.Accounting.Entries[0].ActualMicros = 21
+		},
+		"unsettled actual": func(s *controlSnapshot) { s.Accounting.Entries[0].ActualMicros = 1 },
+		"count": func(s *controlSnapshot) {
+			for n := 1; n <= 4096; n++ {
+				s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: fmt.Sprintf("%064x", n), MaximumMicros: 1})
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := controlSnapshotFixture()
+			s.Accounting = controlCheckpointFixture(s)
+			change(&s)
+			if _, err := encodeControlSnapshot(s); err == nil {
+				t.Fatal("accepted invalid checkpoint")
+			}
+			payload, _ := json.Marshal(s)
+			raw, _ := json.Marshal(controlEnvelope{s, sha256Digest(payload)})
+			if _, err := decodeControlSnapshot(raw); err == nil {
+				t.Fatal("accepted resealed invalid checkpoint")
+			}
+			if name == "count" && boundedControlJSON(raw) {
+				t.Fatal("oversized checkpoint reached typed allocation")
+			}
+		})
+	}
+	s := controlSnapshotFixture()
+	s.Accounting = controlCheckpointFixture(s)
+	s.Revision = 2
+	controlRoundTrip(t, s) // Owner start is historical; later revisions are allowed.
+}
+
+func TestControlCheckpointMaximumEncodedBound(t *testing.T) {
+	s := controlSnapshotFixture()
+	s.Revision = math.MaxUint64
+	s.Migration.WindowID = strings.Repeat("w", 128)
+	s.Accounting = controlCheckpointFixture(s)
+	s.Accounting.Entries = []controlAccountingObservation{}
+	empty, _ := json.Marshal(s.Accounting)
+	for n := 0; n < maxControlRecords; n++ {
+		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: fmt.Sprintf("%064x", n), MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true, ReviewRequired: false})
+	}
+	row, _ := json.Marshal(s.Accounting.Entries[0])
+	raw, _ := json.Marshal(s.Accounting)
+	want := len(empty) + maxControlRecords*len(row) + maxControlRecords - 1
+	if len(raw) != want || len(raw) > maxControlAccountingBytes {
+		t.Fatalf("maximum checkpoint %d, formula %d, cap %d", len(raw), want, maxControlAccountingBytes)
+	}
+	encoded, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxControlBytes {
+		t.Fatal("aggregate encoded bound exceeded")
+	}
+	if _, err := decodeControlSnapshot(encoded); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("maximum checkpoint: %d bytes; maximum row: %d; envelope: %d", len(raw), len(row), len(encoded))
+}
+
+func TestControlCheckpointUpgradePreservesOldCapacity(t *testing.T) {
+	s := controlSnapshotFixture()
+	for n := 1; n <= 850; n++ {
+		s.Intents = append(s.Intents, controlIntentFixture(n))
+	}
+	old, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(old, []byte(`"accounting"`)) {
+		t.Fatal("old-v3 encoding changed")
+	}
+	got, err := decodeControlSnapshot(old)
+	if err != nil || got.Accounting != nil {
+		t.Fatalf("old-v3 decode: %v", err)
+	}
+	got.Accounting = controlCheckpointFixture(got)
+	if _, err := encodeControlSnapshot(got); err != errControlCapacity {
+		t.Fatalf("upgrade did not reserve full checkpoint growth: %v", err)
+	}
+	again, err := encodeControlSnapshot(s)
+	if err != nil || !bytes.Equal(old, again) {
+		t.Fatal("failed upgrade changed original")
+	}
+	got.Intents = got.Intents[:700]
+	if _, err := encodeControlSnapshot(got); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestControlNotReservedTerminalOnly(t *testing.T) {
+	e := controlExecutionFixture()
+	e.State = executionInterrupted
+	e.Eligible = false
+	e.Terminal = e.Updated
+	c := controlCallFixture()
+	c.Disposition = "not_reserved"
+	e.Calls = []controlCall{c}
+	// Terminal absence is immutable; it needs no future settlement capacity.
+	e.GrowthCeiling = 4096
+	s := controlSnapshotFixture()
+	s.Executions = []controlExecution{e}
+	controlRoundTrip(t, s)
+	for name, change := range map[string]func(*controlExecution){
+		"active": func(e *controlExecution) {
+			e.State = executionWriting
+			e.Terminal = time.Time{}
+			e.GrowthCeiling = maxControlExecutionBytes
+		},
+		"actual":            func(e *controlExecution) { a := int64(0); e.Calls[0].ActualMicros = &a },
+		"future accounting": func(e *controlExecution) { e.Calls[0].Disposition = "unknown" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := e
+			bad.Calls = append([]controlCall(nil), e.Calls...)
+			change(&bad)
+			if validateControlExecution(bad) == nil {
+				t.Fatal("accepted invalid terminal absence")
+			}
+		})
+	}
+	for _, state := range []executionState{executionPublishing, executionReady} {
+		t.Run(string(state), func(t *testing.T) {
+			ready := controlReadyExecutionFixture()
+			ready.Calls = []controlCall{c}
+			if state == executionPublishing {
+				ready.State = state
+				ready.ArtifactID = ""
+				ready.ArtifactSHA256 = ""
+				ready.ArtifactExpires = ready.Terminal
+			}
+			actual := int64(10)
+			ready.Calls[0].Disposition = "settled"
+			ready.Calls[0].ActualMicros = &actual
+			if err := validateControlExecution(ready); err != nil {
+				t.Fatalf("settled publication baseline: %v", err)
+			}
+			ready.Calls[0] = c
+			if validateControlExecution(ready) == nil {
+				t.Fatal("not_reserved authorized publication")
+			}
+		})
+	}
+}
+
+func TestControlCheckpointAggregateGrowthBudget(t *testing.T) {
+	s := controlSnapshotFixture()
+	s.Accounting = controlCheckpointFixture(s)
+	for n := 1; n <= 250; n++ {
+		s.Intents = append(s.Intents, controlIntentFixture(n))
+	}
+	for n := 1; n <= 60; n++ {
+		e := controlExecutionFixture()
+		e.ID = fmt.Sprintf("%032x", n)
+		e.State = executionInterrupted
+		e.Eligible = false
+		e.Terminal = e.Updated
+		s.Executions = append(s.Executions, e)
+	}
+	// Mixed receipt/execution ceilings plus BOTH independently growing audit
+	// records and emergency allowance fit. Populating those reserves must fit too.
+	before, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Accounting.Entries = nil
+	for n := 0; n < maxControlRecords; n++ {
+		key := fmt.Sprintf("%064x", n)
+		s.Accounting.Entries = append(s.Accounting.Entries, controlAccountingObservation{Key: key, MaximumMicros: math.MaxInt64, ActualMicros: math.MaxInt64, Settled: true})
+		s.Migration.UnmappedKeys = append(s.Migration.UnmappedKeys, key)
+	}
+	after, err := encodeControlSnapshot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) <= len(before) || len(after)+controlEmergencyBytes > maxControlBytes {
+		t.Fatal("aggregate growth bound violated")
+	}
+	controlRoundTrip(t, s)
+	for n := 251; n <= 282; n++ {
+		s.Intents = append(s.Intents, controlIntentFixture(n))
+	}
+	if _, err := encodeControlSnapshot(s); err != errControlCapacity {
+		t.Fatalf("mixed future growth oversubscribed: %v", err)
+	}
+}
