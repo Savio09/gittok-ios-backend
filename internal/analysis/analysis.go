@@ -62,18 +62,20 @@ func policyRejected(err error) bool { return errors.Is(err, githubclient.ErrCred
 
 // Result preserves exactly the evidence consumed by the classifier.
 type Result struct {
-	Repo           githubclient.Repo
-	Tree           githubclient.FileTree
-	Requested      []string
-	Fetched        githubclient.FetchedContents
-	Inspection     crawler.Inspection
-	Classification crawler.Classification
-	CapturedAt     time.Time
-	Limitations    []string // internal diagnostics: paths and technical reasons
-	Coverage       preview.Coverage
-	Outcome        Outcome
-	transient      bool      // a selected file failed for a transient reason
-	deadline       time.Time // absolute acquisition/rendering deadline
+	Repo               githubclient.Repo
+	Tree               githubclient.FileTree
+	Requested          []string
+	Fetched            githubclient.FetchedContents
+	Inspection         crawler.Inspection
+	Classification     crawler.Classification
+	CapturedAt         time.Time
+	MetadataObservedAt time.Time      // completion of the original metadata response
+	snapshot           SourceSnapshot // sealed before exported Result fields reach callers
+	Limitations        []string       // internal diagnostics: paths and technical reasons
+	Coverage           preview.Coverage
+	Outcome            Outcome
+	transient          bool      // a selected file failed for a transient reason
+	deadline           time.Time // absolute acquisition/rendering deadline
 }
 
 // Service has no mutable request state and may be shared by HTTP handlers.
@@ -129,38 +131,39 @@ func (s *Service) Acquire(parent context.Context, owner, name string) (Result, e
 	}
 	ctx, cancel, _, _ := s.workContext(parent)
 	defer cancel()
-	repo, err := s.metadata(ctx, owner, name)
+	repo, observedAt, err := s.metadata(ctx, owner, name)
 	if err != nil {
 		return Result{}, err
 	}
-	return s.acquireFrom(parent, ctx, repo, owner, name)
+	return s.acquireFrom(parent, ctx, repo, observedAt, owner, name)
 }
 
 // metadata reads and gates current repository metadata: a public service
 // accepts only a repository GitHub reports public with a valid identity.
-func (s *Service) metadata(parent context.Context, owner, name string) (githubclient.Repo, error) {
+func (s *Service) metadata(parent context.Context, owner, name string) (githubclient.Repo, time.Time, error) {
 	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
 	repo, err := s.github.GetRepo(ctx, owner, name)
+	observedAt := time.Now().UTC()
 	if err != nil {
-		return githubclient.Repo{}, fmt.Errorf("metadata: %w", err)
+		return githubclient.Repo{}, time.Time{}, fmt.Errorf("metadata: %w", err)
 	}
 	if err := parent.Err(); err != nil {
-		return githubclient.Repo{}, err
+		return githubclient.Repo{}, time.Time{}, err
 	}
 	if s.publicOnly && !repo.Public {
-		return githubclient.Repo{}, githubclient.ErrNotFound
+		return githubclient.Repo{}, time.Time{}, githubclient.ErrNotFound
 	}
 	if s.publicOnly && !preview.ValidIdentity(repo.Owner, repo.Name) {
-		return githubclient.Repo{}, fmt.Errorf("invalid GitHub repository identity")
+		return githubclient.Repo{}, time.Time{}, fmt.Errorf("invalid GitHub repository identity")
 	}
-	return repo, nil
+	return repo, observedAt, nil
 }
 
 // acquireFrom reads canonically selected files for already gated metadata.
-func (s *Service) acquireFrom(parent, ctx context.Context, repo githubclient.Repo, owner, name string) (Result, error) {
+func (s *Service) acquireFrom(parent, ctx context.Context, repo githubclient.Repo, observedAt time.Time, owner, name string) (Result, error) {
 	var err error
-	a := Result{Repo: repo, CapturedAt: time.Now().UTC(), Outcome: OutcomeComplete}
+	a := Result{Repo: repo, CapturedAt: time.Now().UTC(), MetadataObservedAt: observedAt, Outcome: OutcomeComplete}
 	a.deadline, _ = ctx.Deadline()
 	// Follow canonical identity after a redirected metadata lookup. A reused
 	// alias must never select another repository's commits for this metadata.
@@ -229,6 +232,9 @@ func (s *Service) acquireFrom(parent, ctx context.Context, repo githubclient.Rep
 		}
 		if err := parent.Err(); err != nil {
 			return Result{}, err
+		}
+		if s.publicOnly {
+			a.snapshot = freezeSourceSnapshot(a, s.limits)
 		}
 		return a, nil
 	}

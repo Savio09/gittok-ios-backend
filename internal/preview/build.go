@@ -20,6 +20,8 @@ type Input struct {
 	Repo       githubclient.Repo
 	Inspection crawler.Inspection
 	CapturedAt time.Time
+	// MetadataObservedAt is separate from source capture; zero means unrecorded.
+	MetadataObservedAt time.Time
 	// Coverage is the typed acquisition state summarized for readers.
 	Coverage Coverage
 	// Limitations are internal diagnostics (paths, provider and parser

@@ -37,7 +37,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	}
 	workCtx, cancel, budget, deadline := s.workContext(ctx)
 	defer cancel()
-	repo, err := s.metadata(workCtx, owner, name)
+	repo, observedAt, err := s.metadata(workCtx, owner, name)
 	if err != nil {
 		return apimodel.RepoPreview{}, err
 	}
@@ -64,7 +64,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		}
 		bounded, stop := context.WithDeadline(ctx, deadline)
 		defer stop()
-		a, err := s.acquireFrom(ctx, budget.Context(bounded), repo, owner, name)
+		a, err := s.acquireFrom(ctx, budget.Context(bounded), repo, observedAt, owner, name)
 		if err != nil {
 			return apimodel.RepoPreview{}, false, err
 		}
@@ -96,7 +96,7 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		bounded, cancel = context.WithDeadline(ctx, a.deadline)
 		defer cancel()
 	}
-	p := preview.BuildContext(bounded, preview.Input{Repo: a.Repo, Inspection: a.Inspection, CapturedAt: a.CapturedAt, Coverage: a.Coverage, Limitations: a.Limitations})
+	p := preview.BuildContext(bounded, preview.Input{Repo: a.Repo, Inspection: a.Inspection, CapturedAt: a.CapturedAt, MetadataObservedAt: a.MetadataObservedAt, Coverage: a.Coverage, Limitations: a.Limitations})
 	if err := ctx.Err(); err != nil {
 		return apimodel.RepoPreview{}, err
 	}
