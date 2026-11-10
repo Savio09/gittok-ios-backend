@@ -53,6 +53,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	}
 	var commit string
 	var captured time.Time
+	var source SourceSnapshot
 	run := func(ctx context.Context) (apimodel.RepoPreview, bool, error) {
 		// A previous leader may have stored this identity's result after this
 		// caller's lookup missed: serve it as the hit it is, without restoring
@@ -73,9 +74,10 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 			return apimodel.RepoPreview{}, false, err
 		}
 		commit, captured = a.Inspection.Revision.Ref, a.CapturedAt
+		source, _ = a.SourceSnapshot()
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
-	store := func(p apimodel.RepoPreview) { s.cache.Put(key, commit, captured, p) }
+	store := func(p apimodel.RepoPreview) { s.cache.putWithSource(key, commit, captured, p, source) }
 	if s.flights != nil {
 		return s.flights.do(ctx, key, run, store)
 	}
@@ -101,4 +103,14 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		return apimodel.RepoPreview{}, err
 	}
 	return p, nil
+}
+
+// CachedSource performs an exact, cache-only evidence lookup. It neither checks
+// current visibility nor authorizes publication; callers must retain that gate.
+// A miss never acquires source, renews quotas, or extends the stored expiry.
+func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 string) (SourceSnapshot, bool) {
+	if !s.publicOnly || s.cache == nil {
+		return SourceSnapshot{}, false
+	}
+	return s.cache.source(SourceIdentity{RepoID: repoID, Owner: owner, Name: name, Commit: commit}, policySHA256)
 }

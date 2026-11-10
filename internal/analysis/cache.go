@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
@@ -20,9 +23,8 @@ import (
 )
 
 // This file is a bounded on-disk store of public previews. It holds only the
-// rendered public preview and its provenance (repository ID, canonical name,
-// commit, capture and expiry times) — never credentials, private contents or
-// provider payloads. It is not a source of truth about visibility: the service
+// rendered public preview, provenance, and optional sealed public source.
+// Raw source is bounded and validated independently of the rendered preview. It is not a source of truth about visibility: the service
 // reconfirms current public metadata before every lookup.
 
 // CacheLimits bounds the store. All values must be positive, and one entry
@@ -50,6 +52,8 @@ func (l CacheLimits) Validate() error {
 		return errors.New("cache TTL must be positive")
 	case l.MaxEntries <= 0 || l.MaxBytes <= 0 || l.MaxEntryBytes <= 0:
 		return errors.New("cache capacities must be positive")
+	case l.MaxEntryBytes > 512<<10 || l.MaxBytes > 32<<20 || l.MaxEntries > 128:
+		return errors.New("cache capacities exceed operating ceilings")
 	case int64(l.MaxEntryBytes) > l.MaxBytes:
 		return errors.New("a cache entry may not exceed the total cache size")
 	}
@@ -79,15 +83,26 @@ func (k CacheKey) file() string {
 	return hex.EncodeToString(sum[:]) + ".json"
 }
 
+const cacheSchemaVersion = 1
+
+type cacheEnvelope struct {
+	Schema int        `json:"schema"`
+	Entry  cacheEntry `json:"entry"`
+	SHA256 string     `json:"sha256"`
+}
+
 type cacheEntry struct {
-	Version    int                  `json:"version"`
-	RepoID     int64                `json:"repo_id"`
-	Owner      string               `json:"owner"`
-	Name       string               `json:"name"`
-	Commit     string               `json:"commit"`
-	CapturedAt time.Time            `json:"captured_at"`
-	Expires    time.Time            `json:"expires"`
-	Preview    apimodel.RepoPreview `json:"preview"`
+	Version      int                  `json:"version"`
+	RepoID       int64                `json:"repo_id"`
+	Owner        string               `json:"owner"`
+	Name         string               `json:"name"`
+	Commit       string               `json:"commit"`
+	CapturedAt   time.Time            `json:"captured_at"`
+	Expires      time.Time            `json:"expires"`
+	Preview      apimodel.RepoPreview `json:"preview"`
+	Source       json.RawMessage      `json:"source,omitempty"`
+	SourcePolicy string               `json:"source_policy,omitempty"`
+	snapshot     SourceSnapshot
 }
 
 type indexed struct {
@@ -97,9 +112,10 @@ type indexed struct {
 
 // PreviewCache is safe for concurrent use within one process.
 type PreviewCache struct {
-	dir    string
-	limits CacheLimits
-	now    func() time.Time
+	dir       string
+	directory os.FileInfo // original descriptor identity, never a mutable path alias
+	limits    CacheLimits
+	now       func() time.Time
 
 	mu    sync.Mutex
 	index map[string]indexed // owned entry file name -> size and expiry
@@ -129,36 +145,57 @@ func OpenPreviewCache(dir string, limits CacheLimits, now func() time.Time) (*Pr
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return nil, errors.New("cache directory must be a real directory, not a symlink")
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, err
-	}
-	c := &PreviewCache{dir: dir, limits: limits, now: now, index: map[string]indexed{}}
-	names, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range names {
-		name := filepath.Base(path)
-		if !ownedEntryName(name) {
-			continue
-		}
-		e, size, err := c.read(name)
-		if err != nil || !now().Before(e.Expires) {
-			_ = os.Remove(path)
-			continue
-		}
-		c.index[name] = indexed{size: size, expires: e.Expires}
-		c.bytes += size
+	defer root.Close()
+	directory, err := root.Open(".")
+	if err != nil {
+		return nil, err
 	}
-	// Stale temporary files from an interrupted write are ours to remove.
-	if tmps, err := filepath.Glob(filepath.Join(dir, ".tmp-*")); err == nil {
-		for _, t := range tmps {
-			_ = os.Remove(t)
+	defer directory.Close()
+	opened, err := directory.Stat()
+	if err != nil || !os.SameFile(info, opened) || !cacheOwned(opened) {
+		return nil, errors.New("cache directory identity changed")
+	}
+	if err := directory.Chmod(0700); err != nil {
+		return nil, err
+	}
+	opened, err = directory.Stat()
+	if err != nil {
+		return nil, err
+	}
+	c := &PreviewCache{dir: dir, directory: opened, limits: limits, now: now, index: map[string]indexed{}}
+	// Read in bounded batches so unrelated directory contents cannot allocate an
+	// unbounded inventory. Evict incrementally while rebuilding the bounded index.
+	for {
+		entries, readErr := directory.ReadDir(128)
+		if readErr != nil && readErr != io.EOF {
+			return nil, readErr
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, ".tmp-") {
+				_ = root.Remove(name)
+				continue
+			}
+			if !ownedEntryName(name) {
+				continue
+			}
+			e, size, err := c.read(name)
+			if err != nil || !now().Before(e.Expires) {
+				_ = root.Remove(name)
+				continue
+			}
+			c.index[name] = indexed{size: size, expires: e.Expires}
+			c.bytes += size
+			c.evictLocked()
+		}
+		if readErr == io.EOF {
+			break
 		}
 	}
-	c.mu.Lock()
-	c.evictLocked()
-	c.mu.Unlock()
 	return c, nil
 }
 
@@ -172,13 +209,56 @@ func ownedEntryName(name string) bool {
 	return err == nil
 }
 
+// openRoot anchors each operation to the original directory, even if a parent
+// or the configured path is replaced. Handles are short-lived; no new shutdown
+// lifecycle is required for this reconstructible cache.
+func (c *PreviewCache) openRoot() (*os.Root, error) {
+	info, err := os.Lstat(c.dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !os.SameFile(c.directory, info) {
+		return nil, errors.New("cache directory changed")
+	}
+	root, err := os.OpenRoot(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	opened, err := dir.Stat()
+	_ = dir.Close()
+	if err != nil || !cacheOwned(opened) || !opened.IsDir() || opened.Mode().Perm() != 0700 || !os.SameFile(c.directory, opened) {
+		_ = root.Close()
+		return nil, errors.New("unsafe cache directory")
+	}
+	return root, nil
+}
+
+func cacheOwned(info os.FileInfo) bool {
+	if info == nil {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == uint32(os.Geteuid())
+}
+
 // read decodes one entry with a bounded read.
 func (c *PreviewCache) read(name string) (cacheEntry, int64, error) {
-	f, err := os.Open(filepath.Join(c.dir, name))
+	root, err := c.openRoot()
+	if err != nil {
+		return cacheEntry{}, 0, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return cacheEntry{}, 0, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !cacheOwned(info) || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() > int64(c.limits.MaxEntryBytes) {
+		return cacheEntry{}, 0, errors.New("unsafe cache file")
+	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(c.limits.MaxEntryBytes)+1))
 	if err != nil {
 		return cacheEntry{}, 0, err
@@ -186,9 +266,32 @@ func (c *PreviewCache) read(name string) (cacheEntry, int64, error) {
 	if len(b) > c.limits.MaxEntryBytes {
 		return cacheEntry{}, 0, errors.New("cache entry exceeds the size limit")
 	}
-	var e cacheEntry
-	if err := json.Unmarshal(b, &e); err != nil {
-		return cacheEntry{}, 0, err
+	if !boundedSourceSnapshotJSON(b) {
+		return cacheEntry{}, 0, errors.New("invalid cache encoding")
+	}
+	var envelope cacheEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&envelope) != nil || envelope.Schema != cacheSchemaVersion {
+		return cacheEntry{}, 0, errors.New("invalid cache schema")
+	}
+	canonical, err := encodeCacheEntry(envelope.Entry)
+	if err != nil || !bytes.Equal(canonical, b) {
+		return cacheEntry{}, 0, errors.New("corrupt cache entry")
+	}
+	e := envelope.Entry
+	k := CacheKey{RepoID: e.RepoID, Owner: e.Owner, Name: e.Name, version: e.Version}
+	if e.RepoID <= 0 || !preview.ValidIdentity(e.Owner, e.Name) || e.Version <= 0 || k.file() != name || e.CapturedAt.IsZero() || !e.Expires.After(e.CapturedAt) || !cachePreviewIdentityMatches(k, e.Preview) {
+		return cacheEntry{}, 0, errors.New("invalid cache identity or chronology")
+	}
+	if len(e.Source) > 0 {
+		identity := SourceIdentity{RepoID: e.RepoID, Owner: e.Owner, Name: e.Name, Commit: e.Commit}
+		e.snapshot, err = DecodeSourceSnapshot(e.Source, identity, e.SourcePolicy)
+		if err != nil || e.Version != builderVersion() || e.Preview.GitHubID != e.RepoID || !e.snapshot.payload().CapturedAt.Equal(e.CapturedAt) {
+			return cacheEntry{}, 0, errors.New("invalid cached source")
+		}
+	} else if e.SourcePolicy != "" {
+		return cacheEntry{}, 0, errors.New("source policy without source")
 	}
 	return e, int64(len(b)), nil
 }
@@ -199,39 +302,101 @@ func (c *PreviewCache) read(name string) (cacheEntry, int64, error) {
 func (c *PreviewCache) Get(k CacheKey) (apimodel.RepoPreview, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	e, ok := c.getLocked(k)
+	return e.Preview, ok
+}
+
+func (c *PreviewCache) getLocked(k CacheKey) (cacheEntry, bool) {
 	name := k.file()
 	if _, ok := c.index[name]; !ok {
-		return apimodel.RepoPreview{}, false
+		return cacheEntry{}, false
 	}
 	e, _, err := c.read(name)
 	if err != nil || e.Version != k.builder() || e.RepoID != k.RepoID || e.Owner != k.Owner || e.Name != k.Name || !c.now().Before(e.Expires) {
 		c.removeLocked(name)
-		return apimodel.RepoPreview{}, false
+		return cacheEntry{}, false
 	}
-	return e.Preview, true
+	return e, true
+}
+
+func (c *PreviewCache) source(identity SourceIdentity, policy string) (SourceSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.getLocked(CacheKey{RepoID: identity.RepoID, Owner: identity.Owner, Name: identity.Name})
+	if !ok || e.Commit != identity.Commit || e.SourcePolicy != policy || e.snapshot.encoded == "" {
+		return SourceSnapshot{}, false
+	}
+	return e.snapshot, true
+}
+
+// Every known identity field must describe the metadata-gated parent. Ordinary
+// previews may omit numeric identity; source pairs require it separately.
+func cachePreviewIdentityMatches(k CacheKey, p apimodel.RepoPreview) bool {
+	canonical := k.Owner + "/" + k.Name
+	return k.RepoID > 0 && preview.ValidIdentity(k.Owner, k.Name) && p.Owner == k.Owner && p.Name == k.Name && p.ID == canonical && p.Slug == canonical && (p.GitHubID == 0 || p.GitHubID == k.RepoID)
+}
+
+// The checksum binds expiry, parent identity and optional source as one entry.
+// It detects corruption; it is not authentication against a malicious host.
+func encodeCacheEntry(e cacheEntry) ([]byte, error) {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	return json.Marshal(cacheEnvelope{Schema: cacheSchemaVersion, Entry: e, SHA256: hex.EncodeToString(sum[:])})
 }
 
 // Put stores p for k, captured at capturedAt from commit, and reports whether
 // it was stored. An entry over the size limit is not stored. Writes are atomic:
 // a reader sees the previous entry or the new one, never a partial file.
 func (c *PreviewCache) Put(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview) bool {
+	return c.putWithSource(k, commit, capturedAt, p, SourceSnapshot{})
+}
+
+func (c *PreviewCache) putWithSource(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview, source SourceSnapshot) bool {
+	if !cachePreviewIdentityMatches(k, p) {
+		return false
+	}
 	now := c.now()
 	e := cacheEntry{Version: k.builder(), RepoID: k.RepoID, Owner: k.Owner, Name: k.Name, Commit: commit, CapturedAt: capturedAt.UTC(), Expires: now.Add(c.limits.TTL).UTC(), Preview: p}
-	b, err := json.Marshal(e)
+	identity := SourceIdentity{RepoID: k.RepoID, Owner: k.Owner, Name: k.Name, Commit: commit}
+	if source.encoded != "" && k.builder() == builderVersion() && source.Identity() == identity && source.payload().CapturedAt.Equal(capturedAt) && p.GitHubID == k.RepoID {
+		e.Source, _ = source.Encode()
+		e.SourcePolicy = source.PolicySHA256()
+	}
+	b, err := encodeCacheEntry(e)
+	if err == nil && len(b) > c.limits.MaxEntryBytes && len(e.Source) > 0 {
+		// A raw miss must not destroy an ordinary preview that fits the same cap.
+		e.Source = nil
+		e.SourcePolicy = ""
+		b, err = encodeCacheEntry(e)
+	}
 	if err != nil || len(b) > c.limits.MaxEntryBytes {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	tmp, err := os.CreateTemp(c.dir, ".tmp-*")
+	root, err := c.openRoot()
 	if err != nil {
 		return false
 	}
-	_, werr := tmp.Write(b)
-	cerr := tmp.Close()
+	defer root.Close()
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return false
+	}
+	tempName := ".tmp-" + hex.EncodeToString(nonce[:])
+	tmp, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return false
+	}
+	defer root.Remove(tempName)
+	chmodErr := tmp.Chmod(0600)
+	n, writeErr := tmp.Write(b)
+	closeErr := tmp.Close()
 	name := k.file()
-	if werr != nil || cerr != nil || os.Chmod(tmp.Name(), 0o600) != nil || os.Rename(tmp.Name(), filepath.Join(c.dir, name)) != nil {
-		_ = os.Remove(tmp.Name())
+	if chmodErr != nil || writeErr != nil || n != len(b) || closeErr != nil || root.Rename(tempName, name) != nil {
 		return false
 	}
 	if old, ok := c.index[name]; ok {
@@ -256,7 +421,10 @@ func (c *PreviewCache) removeLocked(name string) {
 		c.bytes -= e.size
 		delete(c.index, name)
 	}
-	_ = os.Remove(filepath.Join(c.dir, name))
+	if root, err := c.openRoot(); err == nil {
+		_ = root.Remove(name)
+		_ = root.Close()
+	}
 }
 
 // evictLocked drops expired entries, then the entries nearest expiry (the
