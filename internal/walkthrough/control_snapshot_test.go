@@ -971,3 +971,73 @@ func TestControlCheckpointGlobalReviewCanonicalCompatibility(t *testing.T) {
 		t.Fatal("optional flag changed prior canonical bytes")
 	}
 }
+
+func TestControlHistoricalCooldownExceptionRequiresSourceRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		state, reason     string
+		historicalAllowed bool
+	}{
+		{"unavailable", "source_unavailable", true},
+		{"failed", "source_unavailable", false},
+		{"failed", "generation_failed", false},
+		{"cancelled", "cancelled", false},
+		{"interrupted", "interrupted", false},
+		{"expired", "receipt_expired", false},
+		{"unavailable", "artifact_unavailable", false},
+		{"unavailable", "identity_withheld", false},
+		{"unavailable", "", false},
+	} {
+		t.Run(tc.state+"/"+tc.reason, func(t *testing.T) {
+			s := controlSnapshotFixture()
+			i := controlIntentFixture(1)
+			i.State, i.Reason = tc.state, tc.reason
+			i.Terminal = i.Created.Add(2 * time.Minute)
+			i.Updated = i.Terminal
+			i.CooldownUntil = i.Terminal
+			s.Intents = []controlIntent{i}
+			if _, err := encodeControlSnapshot(s); err != nil {
+				t.Fatalf("ordinary deadline fixture invalid: %v", err)
+			}
+			s.Intents[0].CooldownUntil = i.Created.Add(time.Minute)
+			raw, err := encodeControlSnapshot(s)
+			if !tc.historicalAllowed {
+				if err == nil {
+					t.Fatal("unrelated terminal outcome accepted cooldown before terminal")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("source revocation rejected historical cooldown: %v", err)
+			}
+			restored, err := decodeControlSnapshot(raw)
+			if err != nil || !restored.Intents[0].CooldownUntil.Equal(s.Intents[0].CooldownUntil) || !restored.Intents[0].Terminal.Equal(i.Terminal) {
+				t.Fatalf("codec altered revoked cooldown chronology: %v", err)
+			}
+			again, err := encodeControlSnapshot(restored)
+			if err != nil || !bytes.Equal(raw, again) {
+				t.Fatal("accepted historical bytes are not canonical")
+			}
+		})
+	}
+}
+
+func TestControlSourceRevocationCooldownStillRequiresValidHistory(t *testing.T) {
+	i := controlIntentFixture(1)
+	i.State, i.Reason = "unavailable", "source_unavailable"
+	i.Terminal, i.Updated = i.Created.Add(2*time.Minute), i.Created.Add(2*time.Minute)
+	for name, deadline := range map[string]time.Time{
+		"before creation": i.Created.Add(-time.Nanosecond),
+		"out of range":    time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+		"non UTC":         time.Date(2026, 11, 10, 0, 1, 0, 0, time.FixedZone("offset", 3600)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := controlSnapshotFixture()
+			bad := i
+			bad.CooldownUntil = deadline
+			s.Intents = []controlIntent{bad}
+			if _, err := encodeControlSnapshot(s); err == nil {
+				t.Fatal("revocation accepted impossible cooldown history")
+			}
+		})
+	}
+}

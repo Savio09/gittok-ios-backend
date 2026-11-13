@@ -201,7 +201,11 @@ func validateControlIntent(i controlIntent) error {
 	if !i.Terminal.IsZero() && !i.Admitted.IsZero() && i.Terminal.Before(i.Admitted) {
 		return errControlSnapshot
 	}
-	if !i.CooldownUntil.IsZero() && (i.CooldownUntil.Before(i.Created) || !i.Terminal.IsZero() && i.CooldownUntil.Before(i.Terminal)) {
+	// Source revocation can terminalize a previously serving receipt after its
+	// historical cooldown ended. Preserve that deadline; it grants no renewed
+	// admission. Other outcomes still require cooldown to cover terminal time.
+	revokedSource := i.State == "unavailable" && i.Reason == "source_unavailable"
+	if !i.CooldownUntil.IsZero() && (i.CooldownUntil.Before(i.Created) || !revokedSource && !i.Terminal.IsZero() && i.CooldownUntil.Before(i.Terminal)) {
 		return errControlSnapshot
 	}
 	if i.State != "probe" {
