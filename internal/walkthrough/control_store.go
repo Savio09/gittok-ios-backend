@@ -53,6 +53,8 @@ type controlStore struct {
 	testHook           func(controlStorePhase, *os.File) error
 	ownerStartRevision uint64
 	accountingBarriers controlAccountingBarriers
+	runtime            *intentRuntime
+	afterUnlock        []func()
 }
 type controlStorePhase string
 
@@ -397,18 +399,21 @@ func (s *controlStore) checkSnapshot() error {
 // ledger ownership under control or perform startup reconciliation at runtime.
 func (s *controlStore) Snapshot() (controlSnapshot, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockControl()
 	if s.checkOwner() != nil || s.checkSnapshot() != nil {
-		s.failed = true
+		s.poisonLocked()
 		return controlSnapshot{}, errControlStoreUnavailable
 	}
 	return cloneControlSnapshot(s.snapshot), nil
 }
 func (s *controlStore) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockControl()
 	if s.closed {
 		return nil
+	}
+	if s.runtime != nil && (!s.runtime.stopping || len(s.runtime.sessions) != 0) {
+		return errControlRuntimeBusy
 	}
 	s.closed = true
 	var errs []error

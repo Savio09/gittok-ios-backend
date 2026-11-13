@@ -41,7 +41,7 @@ func (s *controlStore) ownerHandle() (controlOwner, error) {
 		return controlOwner{}, errControlStoreUnavailable
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockControl()
 	h := controlOwner{store: s, startRevision: s.ownerStartRevision}
 	if err := s.checkOwnerHandleLocked(h); err != nil {
 		return controlOwner{}, err
@@ -52,11 +52,11 @@ func (s *controlStore) ownerHandle() (controlOwner, error) {
 // Caller holds control mutex. Dependency lifetime is enforced by the startup
 // owner; do not acquire the ledger under runtime gate/control locks.
 func (s *controlStore) checkOwnerHandleLocked(h controlOwner) error {
-	if s == nil || h.store != s || h.startRevision == 0 || h.startRevision != s.ownerStartRevision || s.snapshot.Accounting == nil || s.snapshot.Accounting.OwnerStartRevision != h.startRevision || s.snapshot.Revision < h.startRevision {
+	if s == nil || h.store != s || h.startRevision == 0 || h.startRevision != s.ownerStartRevision {
 		return errControlStoreUnavailable
 	}
-	if s.checkOwner() != nil || s.checkSnapshot() != nil {
-		s.failed = true
+	if s.snapshot.Accounting == nil || s.snapshot.Accounting.OwnerStartRevision != h.startRevision || s.snapshot.Revision < h.startRevision || s.checkOwner() != nil || s.checkSnapshot() != nil {
+		s.poisonLocked()
 		return errControlStoreUnavailable
 	}
 	return nil
@@ -66,7 +66,7 @@ func (s *controlStore) checkOwnerHandleLocked(h controlOwner) error {
 // cleanup occurs in the caller after the mutex has been released.
 func (s *controlStore) reconcileStartup(now time.Time, inventory generation.AccountingInventory, artifactID string) (err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockControl()
 	defer func() {
 		if err != nil {
 			s.failed = true

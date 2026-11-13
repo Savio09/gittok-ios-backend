@@ -62,8 +62,9 @@ type targetAdmission struct {
 	coolUntil time.Time
 }
 
-// All methods run under Service.mu. There are no independent policy locks or
-// goroutines, and neither caller IDs nor target slugs appear in error text.
+// Each policy has one exclusive owner mutex: legacy Service.mu or the new
+// controlStore.mu, never both. There are no policy locks or goroutines, and
+// neither caller IDs nor target slugs appear in error text.
 type admissionPolicy struct {
 	limits  AdmissionLimits
 	now     func() time.Time
@@ -220,7 +221,11 @@ func (p *admissionPolicy) finishAt(target string, failed bool, completed time.Ti
 // restoreFailure recovers the still-live cooldown from a durable failed receipt.
 // If configured bounds cannot retain those records, startup fails closed.
 func (p *admissionPolicy) restoreFailure(target string, completed time.Time) error {
-	until := completed.Add(p.limits.FailureCooldown)
+	return p.restoreFailureUntil(target, completed.Add(p.limits.FailureCooldown))
+}
+
+// Restore the original durable deadline; physical retirement must not extend it.
+func (p *admissionPolicy) restoreFailureUntil(target string, until time.Time) error {
 	if !p.now().Before(until) {
 		return nil
 	}
