@@ -4,34 +4,40 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
 
-type publicMetadataClient interface {
+type publicProbeClient interface {
 	Mode() string
 	GetRepo(context.Context, string, string) (githubclient.Repo, error)
+	ResolveRef(context.Context, string, string, string) (string, error)
 }
 
 // Only this constructor creates the gate and its private owners from one client.
 // The adapter is deliberately absent from Service/HTTP activation.
-type probeMetadataAdapter struct {
+type probeAcquisitionAdapter struct {
 	runtime *intentRuntime
-	client  publicMetadataClient
+	client  publicProbeClient
 	gate    *githubclient.VisibilityGate
 	limits  analysis.Limits
 }
-type probeMetadataSeed struct {
-	owner *probeObservationOwner
-	repo  githubclient.Repo
+type probeAcquisitionSeed struct {
+	owner              *probeObservationOwner
+	repo               githubclient.Repo
+	commit             string
+	metadataObservedAt time.Time
 }
 type probeObservationOwner struct {
-	adapter   *probeMetadataAdapter
-	run       *probeRun
-	ctx       context.Context
-	requested githubclient.RepositorySlug
-	claimed   bool
+	adapter            *probeAcquisitionAdapter
+	run                *probeRun
+	ctx                context.Context
+	requested          githubclient.RepositorySlug
+	claimed            bool
+	metadataObservedAt time.Time // Set once at metadata acceptance, never at ref completion.
 }
 type probeAssociation struct {
 	owner   *probeObservationOwner
@@ -43,7 +49,7 @@ type probeObservationGuard struct {
 	gate  *githubclient.VisibilityGate
 }
 
-func newProbeMetadataAdapter(r *intentRuntime, client publicMetadataClient, limits analysis.Limits, visibility githubclient.VisibilityLimits) (*probeMetadataAdapter, error) {
+func newProbeAcquisitionAdapter(r *intentRuntime, client publicProbeClient, limits analysis.Limits, visibility githubclient.VisibilityLimits) (*probeAcquisitionAdapter, error) {
 	if r == nil || r.owner.store == nil || client == nil || (client.Mode() != "anonymous" && client.Mode() != "public-token") || limits.Validate() != nil {
 		return nil, errIntentRequest
 	}
@@ -56,7 +62,7 @@ func newProbeMetadataAdapter(r *intentRuntime, client publicMetadataClient, limi
 	if r.observationAdapter != nil {
 		return nil, errProbeOwner
 	}
-	a := &probeMetadataAdapter{runtime: r, client: client, limits: limits}
+	a := &probeAcquisitionAdapter{runtime: r, client: client, limits: limits}
 	gate, err := githubclient.NewOwnedVisibilityGate(r.ctx, client, visibility, func(ids []int64) (func(), error) {
 		s.mu.Lock()
 		err := r.revokeRepositoriesLocked(ids)
@@ -71,8 +77,8 @@ func newProbeMetadataAdapter(r *intentRuntime, client publicMetadataClient, limi
 }
 
 // Own the physical return even when enrollment, persistence or cleanup fails.
-// Future ref acquisition must remain inside this same synchronous defer.
-func (a *probeMetadataAdapter) lookup(h probeHandle) (*probeMetadataSeed, error) {
+// Metadata, ref response cleanup and observation Finish precede this defer.
+func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed, error) {
 	if a == nil || a.runtime == nil || a.runtime.owner.store == nil {
 		return nil, errProbeOwner
 	}
@@ -93,7 +99,14 @@ func (a *probeMetadataAdapter) lookup(h probeHandle) (*probeMetadataSeed, error)
 		var repo githubclient.Repo
 		repo, err = a.gate.LookupOwned(owner, owner.requested)
 		if err == nil {
-			return &probeMetadataSeed{owner, copyArtifactRepo(repo)}, nil
+			// Freeze the accepted metadata before another client call can
+			// mutate cache-backed slices/maps returned by GetRepo.
+			repo = copyArtifactRepo(repo)
+			var commit string
+			commit, err = a.resolve(owner, repo)
+			if err == nil {
+				return &probeAcquisitionSeed{owner: owner, repo: repo, commit: commit, metadataObservedAt: owner.metadataObservedAt}, nil
+			}
 		}
 	}
 	end := probeSourceUnavailable
@@ -105,7 +118,7 @@ func (a *probeMetadataAdapter) lookup(h probeHandle) (*probeMetadataSeed, error)
 	_, finishErr := a.runtime.endProbe(h, end)
 	return nil, errors.Join(err, finishErr)
 }
-func (a *probeMetadataAdapter) ownerFor(run *probeRun) (*probeObservationOwner, error) {
+func (a *probeAcquisitionAdapter) ownerFor(run *probeRun) (*probeObservationOwner, error) {
 	r := a.runtime
 	s := r.owner.store
 	s.mu.Lock()
@@ -224,6 +237,9 @@ func (h *probeObservationGuard) KnownIDs(slug githubclient.RepositorySlug) ([]in
 	return ids, nil
 }
 func (h *probeObservationGuard) ValidateResult(slug githubclient.RepositorySlug, repo githubclient.Repo) error {
+	if !preview.ValidIdentity(repo.Owner, repo.Name) {
+		return errProbeOwner
+	}
 	if err := h.ValidateLookup(slug); err != nil {
 		return err
 	}
@@ -245,6 +261,11 @@ func (h *probeObservationGuard) AcceptLookup(slug githubclient.RepositorySlug, r
 	if r.associations == nil {
 		r.associations = map[*probeRun]*probeAssociation{}
 	}
+	observedAt := r.now().UTC()
+	if observedAt.IsZero() || !validControlTime(observedAt) {
+		return errIntentRequest
+	}
+	h.owner.metadataObservedAt = observedAt
 	r.associations[h.owner.run] = &probeAssociation{h.owner, copyArtifactRepo(repo), release}
 	return nil
 }
@@ -277,4 +298,41 @@ func (r *intentRuntime) queueAssociationReleaseLocked(run *probeRun, request boo
 	if a := r.associations[run]; a != nil {
 		r.owner.store.afterUnlock = append(r.owner.store.afterUnlock, func() { a.release(request) })
 	}
+}
+
+func (h *probeObservationGuard) ValidateSource(identity githubclient.VisibilityIdentity) error {
+	if identity.RepoID <= 0 || !preview.ValidIdentity(identity.Owner, identity.Name) {
+		return errProbeOwner
+	}
+	if err := h.validate(); err != nil {
+		return err
+	}
+	a := h.owner.adapter.runtime.associations[h.owner.run]
+	if a == nil || a.owner != h.owner || a.repo.ID != identity.RepoID || normalizedObservationSlug(a.repo.Owner, a.repo.Name) != normalizedObservationSlug(identity.Owner, identity.Name) {
+		return errProbeOwner
+	}
+	return nil
+}
+
+// The defer is installed before dispatch, but runs only after ResolveRef has
+// returned (including body cleanup). It never supplies another context/budget.
+func (a *probeAcquisitionAdapter) resolve(owner *probeObservationOwner, repo githubclient.Repo) (commit string, err error) {
+	if a == nil || owner == nil || owner.adapter != a {
+		return "", errProbeOwner
+	}
+	source, err := a.gate.BeginSourceRequest(owner, githubclient.VisibilityIdentity{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name})
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		err = source.Finish(err)
+		if err != nil {
+			commit = ""
+		}
+	}()
+	commit, err = a.client.ResolveRef(owner.ctx, repo.Owner, repo.Name, repo.DefaultBranch)
+	if err == nil && !githubclient.ValidCommitID(commit) {
+		err = ErrSourceUnavailable
+	}
+	return commit, err
 }

@@ -251,3 +251,10 @@ func TestOwnedVisibilityGateRequiresDurableRevocationBinding(t *testing.T) {
 		t.Fatal("owned gate accepted missing durable revocation binding")
 	}
 }
+
+func (h *lookupTestGuard) ValidateSource(identity VisibilityIdentity) error {
+	if h.gate != h.owner.gate || !h.owner.accepted || identity != visibilityExpected() {
+		return ErrVisibilitySuperseded
+	}
+	return h.owner.ctx.Err()
+}

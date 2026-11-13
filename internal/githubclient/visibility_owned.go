@@ -21,6 +21,7 @@ type ObservationOwner interface {
 // run after both locks are released, including rejection and poison paths.
 type ObservationGuard interface {
 	ValidateLookup(RepositorySlug) error
+	ValidateSource(VisibilityIdentity) error
 	// ClaimLookup consumes this owner once, including capacity/failure outcomes.
 	ClaimLookup(RepositorySlug) error
 	// Compare verified canonical identities, including requested aliases.
@@ -35,6 +36,9 @@ type ObservationGuard interface {
 }
 
 func (g *VisibilityGate) LookupOwned(owner ObservationOwner, slug RepositorySlug) (Repo, error) {
+	if !validOwnedSlug(slug) {
+		return Repo{}, ErrVisibilityChanged
+	}
 	slug = normalizedSlug(slug)
 	op, err := g.enrollLookup(owner, slug)
 	if err != nil {
@@ -276,7 +280,7 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 		return Repo{}, ErrVisibilitySuperseded
 	}
 	concrete := errors.Is(resultErr, ErrCredentialPolicy) || len(ids) > 0 && errors.Is(resultErr, ErrNotFound)
-	canonical := normalizedSlug(RepositorySlug{repo.Owner, repo.Name})
+	canonical := RepositorySlug{repo.Owner, repo.Name}
 	if resultErr == nil {
 		if !repo.Public {
 			resultErr = ErrVisibilityChanged
@@ -289,7 +293,7 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 		}
 	}
 	if resultErr != nil {
-		g.fenceOwnedLocked(op)
+		g.fenceOwnedPinsLocked(op.pins)
 		if concrete && len(ids) > 0 {
 			if err := guard.RevokeRepositories(ids); err != nil {
 				g.closeLocked()
@@ -298,6 +302,7 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 		}
 		return Repo{}, resultErr
 	}
+	canonical = normalizedSlug(canonical)
 	// This lookup owns its requested barrier. Any other canonical lookup forbids
 	// inserting a new distinct identity beneath that observation's captured set.
 	if pending := g.pendingLookups[canonical]; pending != nil && pending != op {
@@ -337,19 +342,19 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 	op.pins = append(op.pins[:index], op.pins[index+1:]...)
 	return repo, nil
 }
-func (g *VisibilityGate) fenceOwnedLocked(op *ownedLookup) {
+func (g *VisibilityGate) fenceOwnedPinsLocked(pins []ownedPin) {
 	if g.failureRevision == math.MaxUint64 {
 		g.closeLocked()
 		return
 	}
-	for _, pin := range op.pins {
+	for _, pin := range pins {
 		if pin.entry.epoch == math.MaxUint64 {
 			g.closeLocked()
 			return
 		}
 	}
 	g.failureRevision++
-	for _, pin := range op.pins {
+	for _, pin := range pins {
 		pin.entry.epoch++
 	}
 }

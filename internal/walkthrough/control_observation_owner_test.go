@@ -31,7 +31,7 @@ func TestProbeMetadataDriverRetainsSeedUntilRetiredReturn(t *testing.T) {
 	r, _ := intentRuntimeFixture(t, 4)
 	h := startIntent(t, r, 51)
 	calls := 0
-	a, err := newProbeMetadataAdapter(r, probeMetadataReader(func(ctx context.Context, _, _ string) (githubclient.Repo, error) {
+	a, err := newProbeAcquisitionAdapter(r, probeMetadataReader(func(ctx context.Context, _, _ string) (githubclient.Repo, error) {
 		calls++
 		if got, _ := ctx.Deadline(); got.IsZero() {
 			t.Error("lost original phase")
@@ -42,14 +42,14 @@ func TestProbeMetadataDriverRetainsSeedUntilRetiredReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.gate.Close()
-	seed, err := a.lookup(*h.probe)
+	seed, err := a.acquire(*h.probe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if seed.repo.ID != 12 || calls != 1 {
 		t.Fatal("metadata not bound")
 	}
-	if _, err := a.lookup(*h.probe); err == nil || calls != 1 {
+	if _, err := a.acquire(*h.probe); err == nil || calls != 1 {
 		t.Fatal("physical run reused")
 	}
 	r.owner.store.mu.Lock()
@@ -81,9 +81,9 @@ func metadataIntent(t *testing.T, r *intentRuntime, n int, name string) probeHan
 	}
 	return *result.probe
 }
-func metadataAdapter(t *testing.T, r *intentRuntime, reader probeMetadataReader) *probeMetadataAdapter {
+func metadataAdapter(t *testing.T, r *intentRuntime, reader probeMetadataReader) *probeAcquisitionAdapter {
 	t.Helper()
-	a, err := newProbeMetadataAdapter(r, reader, analysis.DefaultLimits(), githubclient.DefaultVisibilityLimits())
+	a, err := newProbeAcquisitionAdapter(r, reader, analysis.DefaultLimits(), githubclient.DefaultVisibilityLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestProbeMetadataPollRevokesReturnedAndRunningAssociationsAtomically(t *tes
 		return metadataRepo(), nil
 	})
 	first := metadataIntent(t, r, 2, "alias-one")
-	if _, err := a.lookup(first); err != nil {
+	if _, err := a.acquire(first); err != nil {
 		t.Fatal(err)
 	}
 	second := metadataIntent(t, r, 3, "alias-two")
@@ -211,12 +211,12 @@ func TestProbeMetadataRetiredAssociationSurvivesPendingAliasBarrier(t *testing.T
 		return metadataRepo(), nil
 	})
 	first := metadataIntent(t, r, 4, "alias")
-	if _, err := a.lookup(first); err != nil {
+	if _, err := a.acquire(first); err != nil {
 		t.Fatal(err)
 	}
 	second := metadataIntent(t, r, 5, "repo")
 	done := make(chan error, 1)
-	go func() { _, err := a.lookup(second); done <- err }()
+	go func() { _, err := a.acquire(second); done <- err }()
 	<-entered
 	if _, err := r.endProbe(first, probeCallerCancelled); err != nil {
 		t.Fatal(err)
@@ -250,10 +250,10 @@ func TestProbeMetadataCanonicalInsertionRespectsPendingBarrier(t *testing.T) {
 	})
 	blocked := metadataIntent(t, r, 6, "repo")
 	done := make(chan error, 1)
-	go func() { _, err := a.lookup(blocked); done <- err }()
+	go func() { _, err := a.acquire(blocked); done <- err }()
 	<-entered
 	alias := metadataIntent(t, r, 7, "alias")
-	if _, err := a.lookup(alias); !errors.Is(err, githubclient.ErrVisibilityBusy) {
+	if _, err := a.acquire(alias); !errors.Is(err, githubclient.ErrVisibilityBusy) {
 		t.Fatalf("inserted new ID behind canonical barrier: %v", err)
 	}
 	close(release)
@@ -288,7 +288,7 @@ func TestProbeMetadataGateRevocationSupersedesBeforeMembershipRescan(t *testing.
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := a.lookup(*result.probe); done <- err }()
+	go func() { _, err := a.acquire(*result.probe); done <- err }()
 	<-entered
 	if _, err := a.gate.Acquire(context.Background(), githubclient.VisibilityIdentity{RepoID: 12, Owner: identity.Owner, Name: identity.Name}); err == nil {
 		t.Fatal("404 poll succeeded")
@@ -307,7 +307,7 @@ func TestProbeMetadataGateRevocationSupersedesBeforeMembershipRescan(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.lookup(*fresh.probe); err != nil {
+	if _, err := a.acquire(*fresh.probe); err != nil {
 		t.Fatalf("expected revoked membership closed gate permanently: %v", err)
 	}
 	snapshot, _ = r.owner.store.Snapshot()
@@ -326,13 +326,13 @@ func TestProbeMetadataRedirectsShareOriginalBudget(t *testing.T) {
 	r, _ := intentRuntimeFixture(t, 4)
 	limits := analysis.DefaultLimits()
 	limits.MaxAPICalls = 1
-	a, err := newProbeMetadataAdapter(r, client, limits, githubclient.DefaultVisibilityLimits())
+	a, err := newProbeAcquisitionAdapter(r, client, limits, githubclient.DefaultVisibilityLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.gate.Close()
 	h := metadataIntent(t, r, 8, "repo")
-	if _, err := a.lookup(h); !errors.Is(err, githubclient.ErrCallBudget) {
+	if _, err := a.acquire(h); !errors.Is(err, githubclient.ErrCallBudget) {
 		t.Fatal(err)
 	}
 	if requests.Load() != 1 || h.session.physical != probeReturned {
@@ -351,7 +351,7 @@ func TestProbeMetadataCopiedAdapterCannotConsumeLegitimateHandle(t *testing.T) {
 	a := metadataAdapter(t, r, func(context.Context, string, string) (githubclient.Repo, error) { calls++; return metadataRepo(), nil })
 	before := mustControlBytes(t, f.path)
 	copied := *a
-	if _, err := copied.lookup(h); err == nil {
+	if _, err := copied.acquire(h); err == nil {
 		t.Fatal("copied adapter accepted")
 	}
 	r.owner.store.mu.Lock()
@@ -360,7 +360,7 @@ func TestProbeMetadataCopiedAdapterCannotConsumeLegitimateHandle(t *testing.T) {
 	if !unchanged || !bytes.Equal(before, mustControlBytes(t, f.path)) {
 		t.Fatal("copied adapter consumed/terminalized legitimate receipt")
 	}
-	if _, err := a.lookup(h); err != nil || calls != 1 {
+	if _, err := a.acquire(h); err != nil || calls != 1 {
 		t.Fatalf("legitimate owner rejected after copied adapter: %v", err)
 	}
 }
@@ -380,11 +380,11 @@ func TestProbeMetadataVerifiedAliasAndRenameAfterRevocation(t *testing.T) {
 		return repo, nil
 	})
 	first := metadataIntent(t, r, 10, "alias")
-	if _, err := a.lookup(first); err != nil {
+	if _, err := a.acquire(first); err != nil {
 		t.Fatal(err)
 	}
 	second := metadataIntent(t, r, 11, "alias")
-	if _, err := a.lookup(second); err != nil {
+	if _, err := a.acquire(second); err != nil {
 		t.Fatalf("verified alias incorrectly required requested==canonical: %v", err)
 	}
 	fail.Store(true)
@@ -400,7 +400,7 @@ func TestProbeMetadataVerifiedAliasAndRenameAfterRevocation(t *testing.T) {
 	fail.Store(false)
 	renamed.Store(true)
 	fresh := metadataIntent(t, r, 12, "alias")
-	seed, err := a.lookup(fresh)
+	seed, err := a.acquire(fresh)
 	if err != nil || seed.repo.Name != "renamed" {
 		t.Fatalf("old terminal identity permanently reserved alias: %v", err)
 	}
@@ -429,12 +429,12 @@ func TestProbeMetadataPoisonAndCloseWaitForActualReturn(t *testing.T) {
 				return metadataRepo(), nil
 			})
 			first := metadataIntent(t, r, 13, "alias")
-			if _, err := a.lookup(first); err != nil {
+			if _, err := a.acquire(first); err != nil {
 				t.Fatal(err)
 			}
 			second := metadataIntent(t, r, 14, "repo")
 			done := make(chan error, 1)
-			go func() { _, err := a.lookup(second); done <- err }()
+			go func() { _, err := a.acquire(second); done <- err }()
 			<-entered
 			before, _ := r.owner.store.Snapshot()
 			switch mode {
@@ -492,7 +492,7 @@ func TestProbeMetadataPollPoisonCleanupRunsOutsideGate(t *testing.T) {
 		return metadataRepo(), nil
 	})
 	h := metadataIntent(t, r, 15, "repo")
-	if _, err := a.lookup(h); err != nil {
+	if _, err := a.acquire(h); err != nil {
 		t.Fatal(err)
 	}
 	r.owner.store.testHook = func(phase controlStorePhase, _ *os.File) error {
@@ -539,7 +539,7 @@ func TestProbeMetadataReusedSlugIgnoresTerminalHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := r.owner.store.Snapshot()
-	if _, err := a.lookup(*first.probe); !errors.Is(err, githubclient.ErrVisibilityChanged) {
+	if _, err := a.acquire(*first.probe); !errors.Is(err, githubclient.ErrVisibilityChanged) {
 		t.Fatal(err)
 	}
 	revoked, _ := r.owner.store.Snapshot()
@@ -564,7 +564,7 @@ func TestProbeMetadataReusedSlugIgnoresTerminalHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seed, err := a.lookup(*second.probe); err != nil || seed.repo.ID != 99 {
+	if seed, err := a.acquire(*second.probe); err != nil || seed.repo.ID != 99 {
 		t.Fatalf("historical tombstone prevented new public action: %v", err)
 	}
 	after, _ := r.owner.store.Snapshot()
@@ -606,7 +606,7 @@ func TestProbeMetadataAssociationRegistryBoundIncludesDeferredRemoval(t *testing
 	limits.MaxActive = 128
 	limits.MaxWaiters = 512
 	limits.MaxPerKey = 128
-	a, err := newProbeMetadataAdapter(r, reader, analysis.DefaultLimits(), limits)
+	a, err := newProbeAcquisitionAdapter(r, reader, analysis.DefaultLimits(), limits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,27 +622,27 @@ func TestProbeMetadataAssociationRegistryBoundIncludesDeferredRemoval(t *testing
 	handles := make([]probeHandle, 0, 63)
 	for n := 1; n <= 63; n++ {
 		h := makeIntent(n, fmt.Sprintf("alias-%d", n))
-		if _, err := a.lookup(h); err != nil {
+		if _, err := a.acquire(h); err != nil {
 			t.Fatal(err)
 		}
 		handles = append(handles, h)
 	}
 	blocked := makeIntent(100, "common")
 	done := make(chan error, 1)
-	go func() { _, err := a.lookup(blocked); done <- err }()
+	go func() { _, err := a.acquire(blocked); done <- err }()
 	<-entered
 	if _, err := r.endProbe(handles[0], probeCallerCancelled); err != nil {
 		t.Fatal(err)
 	}
 	h64 := makeIntent(64, "alias-64")
-	if _, err := a.lookup(h64); err != nil {
+	if _, err := a.acquire(h64); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.endProbe(handles[1], probeCallerCancelled); err != nil {
 		t.Fatal(err)
 	}
 	h65 := makeIntent(65, "alias-65")
-	if _, err := a.lookup(h65); !errors.Is(err, githubclient.ErrVisibilityBusy) {
+	if _, err := a.acquire(h65); !errors.Is(err, githubclient.ErrVisibilityBusy) {
 		t.Fatalf("registry overflow: %v", err)
 	}
 	r.owner.store.mu.Lock()
@@ -661,4 +661,9 @@ func TestProbeMetadataAssociationRegistryBoundIncludesDeferredRemoval(t *testing
 	if count != 62 {
 		t.Fatalf("bounded barrier sweep leaked deferred removals: %d", count)
 	}
+}
+
+// Existing metadata regressions now traverse the consumed ref boundary too.
+func (f probeMetadataReader) ResolveRef(context.Context, string, string, string) (string, error) {
+	return strings.Repeat("a", 40), nil
 }

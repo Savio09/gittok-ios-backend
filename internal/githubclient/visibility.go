@@ -90,6 +90,7 @@ type VisibilityGate struct {
 	pendingLookups    map[RepositorySlug]*ownedLookup
 	lookupSeeds       map[*lookupSeed]struct{}
 	operationSequence uint64
+	sourceOperations  map[uint64]*sourceObservationState
 	afterUnlock       []func()
 	mu                sync.Mutex
 	ctx               context.Context

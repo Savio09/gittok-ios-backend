@@ -22,7 +22,7 @@ var (
 // This runtime is deliberately not wired to Service or any network adapter.
 // Every mutable field, including the admission policy, belongs to store.mu.
 type intentRuntime struct {
-	observationAdapter *probeMetadataAdapter
+	observationAdapter *probeAcquisitionAdapter
 	associations       map[*probeRun]*probeAssociation
 	owner              controlOwner
 	ctx                context.Context
