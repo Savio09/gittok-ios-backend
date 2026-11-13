@@ -54,7 +54,7 @@ type VisibilityStats struct{ Active, Leases, Keys int }
 
 func (g *VisibilityGate) Stats() VisibilityStats {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer g.unlockVisibility()
 	return VisibilityStats{Active: g.active, Leases: g.waiters, Keys: len(g.entries)}
 }
 
@@ -85,18 +85,23 @@ type visibilityFlight struct {
 // never reusable by a new Acquire. Epoch state remains solely while a flight or
 // publication lease holds it, and is shared across every slug for a numeric ID.
 type VisibilityGate struct {
-	onRevocation    func(int64) error
-	mu              sync.Mutex
-	ctx             context.Context
-	cancel          context.CancelFunc
-	reader          visibilityReader
-	limits          VisibilityLimits
-	entries         map[int64]*visibilityEntry
-	active, waiters int
-	closed          bool
-	generation      [16]byte
-	entrySequence   uint64
-	failureRevision uint64
+	onRevocation      func(int64) error
+	onBatchRevocation func([]int64) (func(), error)
+	pendingLookups    map[RepositorySlug]*ownedLookup
+	lookupSeeds       map[*lookupSeed]struct{}
+	operationSequence uint64
+	afterUnlock       []func()
+	mu                sync.Mutex
+	ctx               context.Context
+	cancel            context.CancelFunc
+	reader            visibilityReader
+	limits            VisibilityLimits
+	entries           map[int64]*visibilityEntry
+	active, waiters   int
+	closed            bool
+	generation        [16]byte
+	entrySequence     uint64
+	failureRevision   uint64
 }
 
 // NewVisibilityGate owns bounded current probes. onRevocation, when supplied,
@@ -118,7 +123,7 @@ func (g *VisibilityGate) Close() {
 		return
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer g.unlockVisibility()
 	g.closeLocked()
 }
 
@@ -145,7 +150,7 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 	}
 	g.mu.Lock()
 	if g.closed || g.ctx.Err() != nil {
-		g.mu.Unlock()
+		g.unlockVisibility()
 		return nil, context.Canceled
 	}
 	entry := g.entries[identity.RepoID]
@@ -154,13 +159,13 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 		flight = entry.flights[identity]
 	}
 	if g.waiters >= g.limits.MaxWaiters || entry != nil && entry.leases >= g.limits.MaxPerKey || entry == nil && len(g.entries) >= g.limits.MaxActive || flight == nil && g.active >= g.limits.MaxActive {
-		g.mu.Unlock()
+		g.unlockVisibility()
 		return nil, ErrVisibilityBusy
 	}
 	if entry == nil {
 		if g.entrySequence == math.MaxUint64 {
 			g.closeLocked()
-			g.mu.Unlock()
+			g.unlockVisibility()
 			return nil, ErrVisibilitySuperseded
 		}
 		g.entrySequence++
@@ -180,7 +185,7 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 	flight.waiters++
 	entry.leases++
 	g.waiters++
-	g.mu.Unlock()
+	g.unlockVisibility()
 	select {
 	case <-ctx.Done():
 		g.leave(flight, true, false)
@@ -197,7 +202,7 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 		}
 		g.mu.Lock()
 		g.fenceLocked(flight)
-		g.mu.Unlock()
+		g.unlockVisibility()
 		g.leave(flight, true, false)
 		return nil, flight.ctx.Err()
 	}
@@ -245,10 +250,21 @@ func (g *VisibilityGate) run(f *visibilityFlight) {
 			g.fenceLocked(f)
 			// Permanent failures reach the source owner's bounded control transaction
 			// before another permit can publish. Retired flights never call this hook.
-			if eligible && g.onRevocation != nil && (errors.Is(err, ErrVisibilityChanged) || errors.Is(err, ErrCredentialPolicy)) {
-				if invalidateErr := g.onRevocation(f.identity.RepoID); invalidateErr != nil {
-					err = errors.Join(err, invalidateErr)
+			if eligible && (errors.Is(err, ErrVisibilityChanged) || errors.Is(err, ErrCredentialPolicy)) {
+				var invalidateErr error
+				if g.onBatchRevocation != nil {
+					var cleanup func()
+					cleanup, invalidateErr = g.onBatchRevocation([]int64{f.identity.RepoID})
+					if cleanup != nil {
+						g.afterUnlock = append(g.afterUnlock, cleanup)
+					}
+					if invalidateErr != nil {
+						g.closeLocked()
+					}
+				} else if g.onRevocation != nil {
+					invalidateErr = g.onRevocation(f.identity.RepoID)
 				}
+				err = errors.Join(err, invalidateErr)
 			}
 		} else if f.entry.epoch != f.startEpoch {
 			err = ErrVisibilitySuperseded
@@ -262,8 +278,8 @@ func (g *VisibilityGate) run(f *visibilityFlight) {
 	f.entry.running--
 	g.active--
 	g.cleanupLocked(f.identity.RepoID, f.entry)
+	g.unlockVisibility()
 	close(f.done)
-	g.mu.Unlock()
 	f.cancel()
 }
 func (g *VisibilityGate) currentFlightLocked(f *visibilityFlight) bool {
@@ -285,7 +301,7 @@ func (g *VisibilityGate) fenceLocked(f *visibilityFlight) {
 }
 func (g *VisibilityGate) leave(f *visibilityFlight, abandoned, keepPermit bool) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer g.unlockVisibility()
 	f.waiters--
 	if !keepPermit {
 		f.entry.leases--
@@ -333,7 +349,7 @@ func (p *VisibilityPermit) Publish(publish func() error) error {
 	lease := p.lease
 	g := lease.gate
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer g.unlockVisibility()
 	if lease.closed || lease.used {
 		return ErrVisibilitySuperseded
 	}
@@ -359,7 +375,7 @@ func (p *VisibilityPermit) Close() {
 	lease := p.lease
 	g := lease.gate
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer g.unlockVisibility()
 	if lease.closed {
 		return
 	}
@@ -367,4 +383,18 @@ func (p *VisibilityPermit) Close() {
 	lease.entry.leases--
 	g.waiters--
 	g.cleanupLocked(lease.identity.RepoID, lease.entry)
+}
+
+// NewOwnedVisibilityGate shares the legacy poll implementation while returning
+// control cleanup explicitly for execution after the gate is released.
+func NewOwnedVisibilityGate(parent context.Context, reader visibilityReader, limits VisibilityLimits, revoke func([]int64) (func(), error)) (*VisibilityGate, error) {
+	if revoke == nil {
+		return nil, errors.New("githubclient: owned visibility requires durable revocation")
+	}
+	g, err := NewVisibilityGate(parent, reader, limits, nil)
+	if err != nil {
+		return nil, err
+	}
+	g.onBatchRevocation = revoke
+	return g, nil
 }

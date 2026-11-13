@@ -22,18 +22,20 @@ var (
 // This runtime is deliberately not wired to Service or any network adapter.
 // Every mutable field, including the admission policy, belongs to store.mu.
 type intentRuntime struct {
-	owner       controlOwner
-	ctx         context.Context
-	cancel      context.CancelFunc
-	stopWatch   func() bool
-	policy      *admissionPolicy
-	maxJobs     int
-	now         func() time.Time
-	sessions    map[string]*probeSession
-	stopping    bool
-	drained     chan struct{}
-	drainClosed bool
-	stopErr     error
+	observationAdapter *probeMetadataAdapter
+	associations       map[*probeRun]*probeAssociation
+	owner              controlOwner
+	ctx                context.Context
+	cancel             context.CancelFunc
+	stopWatch          func() bool
+	policy             *admissionPolicy
+	maxJobs            int
+	now                func() time.Time
+	sessions           map[string]*probeSession
+	stopping           bool
+	drained            chan struct{}
+	drainClosed        bool
+	stopErr            error
 }
 type intentObservation struct{ intent controlIntent }
 type beginIntentResult struct {
@@ -63,9 +65,10 @@ const (
 )
 
 type probeRun struct {
-	runtime *intentRuntime
-	session *probeSession
-	ctx     context.Context
+	observation *probeObservationOwner
+	runtime     *intentRuntime
+	session     *probeSession
+	ctx         context.Context
 }
 type probeEnd uint8
 

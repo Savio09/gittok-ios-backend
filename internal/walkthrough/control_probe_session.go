@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 // Release the control mutex before cancellation/AfterFunc stop operations.
@@ -164,7 +165,10 @@ func (r *intentRuntime) endProbeLocked(h probeHandle, end probeEnd) (intentObser
 	return observeIntent(*r.intentLocked(h.id)), nil
 }
 func (r *intentRuntime) terminalProbeLocked(i *controlIntent, end probeEnd) error {
-	now := laterControlTime(r.now().UTC(), i.Updated)
+	return r.terminalProbeAtLocked(i, end, r.now().UTC())
+}
+func (r *intentRuntime) terminalProbeAtLocked(i *controlIntent, end probeEnd, now time.Time) error {
+	now = laterControlTime(now, i.Updated)
 	if now.IsZero() || !validControlTime(now) {
 		return errIntentRequest
 	}
@@ -193,6 +197,7 @@ func (r *intentRuntime) retireLocked(session *probeSession) {
 		return
 	}
 	session.eligible = false
+	r.queueAssociationReleaseLocked(session.run, true)
 	s := r.owner.store
 	s.afterUnlock = append(s.afterUnlock, session.cancel)
 	if session.stopCaller != nil {
@@ -241,6 +246,7 @@ func (run *probeRun) returned() {
 		return
 	}
 	session.physical = probeReturned
+	r.queueAssociationReleaseLocked(run, false)
 	r.releaseRetiredLocked(session)
 }
 
