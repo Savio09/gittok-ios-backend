@@ -81,7 +81,7 @@ func newProbeAcquisitionAdapter(r *intentRuntime, client publicProbeClient, limi
 
 // Own the physical return even when enrollment, persistence or cleanup fails.
 // Metadata, ref response cleanup and observation Finish precede this defer.
-func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed, error) {
+func (a *probeAcquisitionAdapter) startAcquisition(h probeHandle) (*probeRun, error) {
 	if a == nil || a.runtime == nil || a.runtime.owner.store == nil {
 		return nil, errProbeOwner
 	}
@@ -92,26 +92,49 @@ func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed,
 	if !registered {
 		return nil, errProbeOwner
 	}
-	run, err := a.runtime.beginProbe(h)
+	return a.runtime.beginProbe(h)
+}
+func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed, error) {
+	run, err := a.startAcquisition(h)
 	if err != nil {
 		return nil, err
 	}
 	defer run.returned()
-	owner, err := a.ownerFor(run)
-	if err == nil {
-		var repo githubclient.Repo
-		repo, err = a.gate.LookupOwned(owner, owner.requested)
-		if err == nil {
-			// Freeze the accepted metadata before another client call can
-			// mutate cache-backed slices/maps returned by GetRepo.
-			repo = copyArtifactRepo(repo)
-			var commit string
-			commit, err = a.resolve(owner, repo)
-			if err == nil {
-				return &probeAcquisitionSeed{budget: owner.budget, apiAttempts: owner.budget.AttemptsUsed(), owner: owner, repo: repo, commit: commit, metadataObservedAt: owner.metadataObservedAt}, nil
-			}
-		}
+	seed, err := a.acquireSeed(run)
+	if err != nil {
+		err = errors.Join(err, a.finishAcquisitionError(h, err))
 	}
+	return seed, err
+}
+func (a *probeAcquisitionAdapter) acquireSeed(run *probeRun) (*probeAcquisitionSeed, error) {
+	owner, err := a.ownerFor(run)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := a.gate.LookupOwned(owner, owner.requested)
+	if err != nil {
+		return nil, err
+	}
+	repo = copyArtifactRepo(repo)
+	commit, err := a.resolve(owner, repo)
+	if err != nil {
+		return nil, err
+	}
+	seed := &probeAcquisitionSeed{budget: owner.budget, apiAttempts: owner.budget.AttemptsUsed(), owner: owner, repo: repo, commit: commit, metadataObservedAt: owner.metadataObservedAt}
+	s := a.runtime.owner.store
+	s.mu.Lock()
+	defer s.unlockControl()
+	if err := (&probeObservationGuard{owner, a.gate}).validate(); err != nil {
+		return nil, err
+	}
+	if run.seed != nil {
+		return nil, errProbeOwner
+	}
+	run.seed = seed
+	run.resolvedCommit = commit
+	return seed, nil
+}
+func (a *probeAcquisitionAdapter) finishAcquisitionError(h probeHandle, err error) error {
 	end := probeSourceUnavailable
 	if errors.Is(err, githubclient.ErrCallBudget) {
 		end = probeBudgetExhausted
@@ -119,7 +142,7 @@ func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed,
 		end = probeIdentityWithheld
 	}
 	_, finishErr := a.runtime.endProbe(h, end)
-	return nil, errors.Join(err, finishErr)
+	return finishErr
 }
 func (a *probeAcquisitionAdapter) ownerFor(run *probeRun) (*probeObservationOwner, error) {
 	r := a.runtime
@@ -214,6 +237,13 @@ func (h *probeObservationGuard) matching(slug githubclient.RepositorySlug) []git
 	for _, i := range r.owner.store.snapshot.Intents {
 		if i.Identity != nil && (activeExecutionState(executionState(i.State)) || i.State == "ready") {
 			add(*i.Identity)
+		}
+	}
+	// Only explicitly verified requested aliases carry durable membership.
+	// Cancelled interest can still carry active/ready source-serving authority.
+	for _, i := range r.owner.store.snapshot.Intents {
+		if i.AdmissionAudit != nil && i.AdmissionAudit.VerifiedRequestedAlias && i.Identity != nil && (activeExecutionState(executionState(i.State)) || i.State == "ready") && normalizedObservationSlug(i.RequestedOwner, i.RequestedName) == slug {
+			found = append(found, githubclient.VisibilityIdentity{RepoID: i.Identity.RepoID, Owner: i.Identity.Owner, Name: i.Identity.Name})
 		}
 	}
 	for _, a := range r.associations {

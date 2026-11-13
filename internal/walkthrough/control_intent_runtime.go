@@ -22,6 +22,10 @@ var (
 // This runtime is deliberately not wired to Service or any network adapter.
 // Every mutable field, including the admission policy, belongs to store.mu.
 type intentRuntime struct {
+	queues             map[string]*queuedExecution
+	preparationCleanup map[*queuedExecution]struct{}
+	queueCleanup       map[*queuedExecution]struct{}
+	offline            *offlineAdmissionOwner
 	observationAdapter *probeAcquisitionAdapter
 	associations       map[*probeRun]*probeAssociation
 	owner              controlOwner
@@ -48,6 +52,7 @@ type probeHandle struct {
 	session *probeSession
 }
 type probeSession struct {
+	admitted              *queuedExecution
 	id, principal, target string
 	caller, ctx           context.Context
 	cancel                context.CancelFunc
@@ -65,10 +70,13 @@ const (
 )
 
 type probeRun struct {
-	observation *probeObservationOwner
-	runtime     *intentRuntime
-	session     *probeSession
-	ctx         context.Context
+	seed           *probeAcquisitionSeed
+	resolvedCommit string
+	admission      *probeAdmission
+	observation    *probeObservationOwner
+	runtime        *intentRuntime
+	session        *probeSession
+	ctx            context.Context
 }
 type probeEnd uint8
 
@@ -182,7 +190,7 @@ func (r *intentRuntime) BeginIntent(caller context.Context, key, owner, name str
 	if err != nil {
 		return beginIntentResult{}, err
 	}
-	if err := r.policy.acquire(principal.ID, target, 0, global, r.maxJobs); err != nil {
+	if err := r.policy.acquire(principal.ID, target, r.activeCallerLocked(principal.ID), global, r.maxJobs); err != nil {
 		return beginIntentResult{}, err
 	}
 	held := true
@@ -254,16 +262,24 @@ func observeIntent(i controlIntent) intentObservation {
 	return intentObservation{cloneControlSnapshot(controlSnapshot{Intents: []controlIntent{i}}).Intents[0]}
 }
 
-// Startup interrupted every execution; this slice can only create probes.
-// Failed execution IDs count once globally; pending probes are already counted
-// by acquire. A retired physical probe remains pending, even if terminal.
+// Count each retained queued/cleanup execution once unless its creator still
+// owns the physical pending unit. Failed cooldowns retain their historical unit;
+// attachments add caller interest, never another global execution.
 func (r *intentRuntime) admissionOccupancyLocked(target string) (int, error) {
 	s := r.owner.store
 	failed := map[string]bool{}
 	for _, i := range s.snapshot.Intents {
 		if i.State == "probe" && r.sessions[i.ID] == nil {
-			s.poisonLocked()
-			return 0, errControlStoreUnavailable
+			retained := false
+			for q := range r.preparationCleanup {
+				retained = retained || q.creator.id == i.ID
+			}
+			// Failed persistence can leave the old probe row while the exact physical
+			// session has returned and its reservation owns cleanup independently.
+			if !s.failed || !retained {
+				s.poisonLocked()
+				return 0, errControlStoreUnavailable
+			}
 		}
 		if i.State != "failed" || !r.now().Before(i.CooldownUntil) {
 			continue
@@ -279,6 +295,22 @@ func (r *intentRuntime) admissionOccupancyLocked(target string) (int, error) {
 			unit = "execution:" + i.ExecutionID
 		}
 		failed[unit] = true
+	}
+	for id, q := range r.queues {
+		if r.sessions[q.creator.id] != q.creator {
+			failed["execution:"+id] = true
+		}
+	}
+	for q := range r.preparationCleanup {
+		if r.sessions[q.creator.id] != q.creator {
+			failed["intent:"+q.creator.id] = true
+		}
+	}
+	for _, e := range s.snapshot.Executions {
+		if activeExecutionState(e.State) && r.queues[e.ID] == nil {
+			s.poisonLocked()
+			return 0, errControlStoreUnavailable
+		}
 	}
 	return len(failed), nil
 }
@@ -335,4 +367,28 @@ func newIntentID(snapshot controlSnapshot) (string, error) {
 		}
 	}
 	return "", errControlStoreUnavailable
+}
+
+func (r *intentRuntime) activeCallerLocked(principal string) int {
+	active := 0
+	for _, i := range r.owner.store.snapshot.Intents {
+		if i.Principal == principal && i.Interest == "attached" && activeExecutionState(executionState(i.State)) && r.sessions[i.ID] == nil {
+			active++
+		}
+	}
+	for q := range r.preparationCleanup {
+		i := r.intentLocked(q.creator.id)
+		if q.creator.principal == principal && r.sessions[q.creator.id] != q.creator && (i == nil || i.Interest != "attached" || !activeExecutionState(executionState(i.State))) {
+			active++
+		}
+	}
+	return active
+}
+func (r *intentRuntime) hasPreparationCleanupLocked(session *probeSession) bool {
+	for q := range r.preparationCleanup {
+		if q.creator == session {
+			return true
+		}
+	}
+	return false
 }

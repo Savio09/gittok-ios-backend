@@ -103,6 +103,9 @@ type VisibilityGate struct {
 	generation        [16]byte
 	entrySequence     uint64
 	failureRevision   uint64
+
+	admissionPreparations map[uint64]*admissionPreparationState
+	queuedAdmissions      map[uint64]*queuedAdmissionState
 }
 
 // NewVisibilityGate owns bounded current probes. onRevocation, when supplied,

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 )
 
 // Release the control mutex before cancellation/AfterFunc stop operations.
@@ -41,6 +43,9 @@ func (s *controlStore) poisonLocked() {
 		r.stopping = true
 		r.stopErr = errControlStoreUnavailable
 		r.queueStopLocked()
+		for _, q := range r.queues {
+			r.requestQueueEndLocked(q, githubclient.QueueStopped)
+		}
 		for _, session := range r.sessions {
 			r.retireLocked(session)
 			r.releaseRetiredLocked(session)
@@ -135,7 +140,7 @@ func (r *intentRuntime) endProbeLocked(h probeHandle, end probeEnd) (intentObser
 		s.poisonLocked()
 		return intentObservation{}, errControlStoreUnavailable
 	}
-	if !h.session.eligible {
+	if h.session.admitted != nil || !h.session.eligible {
 		return observeIntent(*current), nil
 	}
 	if current.State != "probe" || current.Interest != "attached" {
@@ -216,7 +221,8 @@ func (r *intentRuntime) releaseRetiredLocked(session *probeSession) {
 		return
 	}
 	delete(r.sessions, session.id)
-	r.policy.release(session.principal, session.target, false, false)
+	keep := (session.admitted != nil && session.admitted.creator == session && !session.admitted.cleaned) || r.hasPreparationCleanupLocked(session)
+	r.policy.release(session.principal, session.target, false, keep)
 	if i := r.intentLocked(session.id); i != nil && i.State == "failed" && !r.owner.store.failed {
 		if err := r.policy.restoreFailureUntil(session.target, i.CooldownUntil); err != nil {
 			r.owner.store.poisonLocked()
@@ -225,7 +231,7 @@ func (r *intentRuntime) releaseRetiredLocked(session *probeSession) {
 	r.signalDrainLocked()
 }
 func (r *intentRuntime) signalDrainLocked() {
-	if r.stopping && len(r.sessions) == 0 && !r.drainClosed {
+	if r.stopping && len(r.sessions) == 0 && len(r.queues) == 0 && len(r.queueCleanup) == 0 && len(r.preparationCleanup) == 0 && !r.drainClosed {
 		close(r.drained)
 		r.drainClosed = true
 	}
@@ -262,11 +268,14 @@ func (r *intentRuntime) stop() error {
 	}
 	r.stopping = true
 	r.queueStopLocked()
+	for _, q := range r.queues {
+		r.requestQueueEndLocked(q, githubclient.QueueStopped)
+	}
 	candidate := cloneControlSnapshot(s.snapshot)
 	changed := false
 	for index := range candidate.Intents {
 		i := &candidate.Intents[index]
-		if session := r.sessions[i.ID]; session != nil && session.eligible {
+		if session := r.sessions[i.ID]; session != nil && session.eligible && session.admitted == nil {
 			if err := r.terminalProbeLocked(i, probeRuntimeStopped); err != nil {
 				s.poisonLocked()
 				return err
@@ -309,8 +318,14 @@ func (r *intentRuntime) Close(ctx context.Context) error {
 		select {
 		case <-r.drained:
 		case <-ctx.Done():
-			return errors.Join(err, ctx.Err())
+			s.mu.Lock()
+			finalErr := r.stopErr
+			s.unlockControl()
+			return errors.Join(err, finalErr, ctx.Err())
 		}
 	}
-	return errors.Join(err, r.owner.store.Close())
+	s.mu.Lock()
+	finalErr := r.stopErr
+	s.unlockControl()
+	return errors.Join(err, finalErr, r.owner.store.Close())
 }

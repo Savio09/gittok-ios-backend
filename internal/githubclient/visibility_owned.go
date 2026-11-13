@@ -55,6 +55,9 @@ type lookupSeed struct {
 	owner                ObservationOwner
 	requested, canonical RepositorySlug
 	pin                  ownedPin
+	identity             VisibilityIdentity
+	admissionStarted     bool
+	preparation          *admissionPreparationState
 	remove               bool
 }
 type ownedPin struct {
@@ -331,7 +334,7 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 		op.pins = append(op.pins, g.pinOwnedLocked(repo.ID))
 		index = len(op.pins) - 1
 	}
-	seed := &lookupSeed{owner: op.owner, requested: op.slug, canonical: canonical, pin: op.pins[index]}
+	seed := &lookupSeed{owner: op.owner, requested: op.slug, canonical: canonical, pin: op.pins[index], identity: VisibilityIdentity{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name}}
 	if err := guard.AcceptLookup(op.slug, repo, func(request bool) { g.releaseLookupSeed(seed, request) }); err != nil {
 		return Repo{}, err
 	}

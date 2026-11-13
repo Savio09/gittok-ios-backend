@@ -1,6 +1,10 @@
 package walkthrough
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+
+	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+)
 
 // revokeRepositories is a typed runtime transaction, not a snapshot setter.
 // Before adapter binding this is an offline control-only operation. A bound
@@ -82,6 +86,14 @@ func (r *intentRuntime) revokeRepositoriesLocked(repoIDs []int64) error {
 	}
 	for session := range matched {
 		r.releaseRetiredLocked(session)
+	}
+	for _, q := range r.queues {
+		for _, id := range repoIDs {
+			if q.identity.RepoID == id {
+				r.requestQueueEndLocked(q, githubclient.QueueStopped)
+				break
+			}
+		}
 	}
 	return nil
 }

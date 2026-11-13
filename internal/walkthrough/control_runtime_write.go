@@ -21,8 +21,8 @@ func (s *controlStore) replaceIntentRuntimeLocked(expected uint64, candidate con
 	return s.commitRuntimeSnapshotLocked(expected, candidate)
 }
 
-// Only the intent wrapper and the typed repository-revocation transaction call
-// this file commit. Each owns its candidate construction/transition checks;
+// Only typed intent, revocation, admission and queue transactions call this
+// file commit. Each owns its candidate construction/transition checks;
 // this common boundary preserves the entire audit/checkpoint and incarnation.
 func (s *controlStore) commitRuntimeSnapshotLocked(expected uint64, candidate controlSnapshot) (err error) {
 	if err = s.checkOwnerHandleLocked(controlOwner{s, s.ownerStartRevision}); err != nil {

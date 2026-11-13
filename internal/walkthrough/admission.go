@@ -242,3 +242,42 @@ func (p *admissionPolicy) restoreFailureUntil(target string, until time.Time) er
 	}
 	return nil
 }
+
+// Admission preflights promotion while control is held, before persistence.
+// Applying this exact prepared delta after acknowledgement cannot fail or
+// reacquire capacity and does not consume another rate start.
+type targetPromotion struct {
+	raw, canonical      string
+	source, destination *targetAdmission
+}
+
+func (p *admissionPolicy) preparePromotion(raw, canonical string) (*targetPromotion, error) {
+	if err := p.checkCooldown(raw); err != nil {
+		return nil, err
+	}
+	if err := p.checkCooldown(canonical); err != nil {
+		return nil, err
+	}
+	source, destination := p.targets[raw], p.targets[canonical]
+	if source == nil || source.inFlight < 1 {
+		return nil, rejectAdmission("admission_capacity", 2*time.Second, true)
+	}
+	if destination == nil && len(p.targets) >= p.limits.MaxTracked && source.inFlight > 1 {
+		return nil, rejectAdmission("admission_capacity", 2*time.Second, true)
+	}
+	if destination == nil {
+		destination = &targetAdmission{}
+	}
+	return &targetPromotion{raw, canonical, source, destination}, nil
+}
+func (v *targetPromotion) apply(p *admissionPolicy) {
+	if v.raw == v.canonical {
+		return
+	}
+	v.source.inFlight--
+	if v.source.inFlight == 0 {
+		delete(p.targets, v.raw)
+	}
+	p.targets[v.canonical] = v.destination
+	v.destination.inFlight++
+}

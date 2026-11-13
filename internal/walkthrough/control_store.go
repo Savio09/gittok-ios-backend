@@ -412,7 +412,7 @@ func (s *controlStore) Close() error {
 	if s.closed {
 		return nil
 	}
-	if s.runtime != nil && (!s.runtime.stopping || len(s.runtime.sessions) != 0) {
+	if s.runtime != nil && (!s.runtime.stopping || len(s.runtime.sessions) != 0 || len(s.runtime.queues) != 0 || len(s.runtime.queueCleanup) != 0 || len(s.runtime.preparationCleanup) != 0) {
 		return errControlRuntimeBusy
 	}
 	s.closed = true
