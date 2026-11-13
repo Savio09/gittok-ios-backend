@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/config"
 	"github.com/Savio09/gittok-ios-backend/internal/feed"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+	"github.com/Savio09/gittok-ios-backend/internal/telemetry"
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
 
@@ -69,7 +72,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           newAuthenticatedRouter(feedSvc, previewSvc, callerVerifier, walkthroughSvc),
+		Handler:           newObservedRouter(slog.New(slog.NewJSONHandler(os.Stdout, nil)), feedSvc, previewSvc, callerVerifier, walkthroughSvc),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -119,22 +122,36 @@ func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *anal
 }
 
 func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyServices ...*walkthrough.Service) http.Handler {
+	return newObservedRouter(nil, feedSvc, previewSvc, verifier, storyServices...)
+}
+
+// newObservedRouter keeps the diagnostic route allowlist tied to registrations.
+// A nil logger leaves diagnostics off for callers using the plain test router.
+func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyServices ...*walkthrough.Service) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handleHealthz)
+	var patterns []string
+	handle := func(pattern string, handler http.Handler) {
+		mux.Handle(pattern, handler)
+		patterns = append(patterns, pattern)
+	}
+	handle("GET /healthz", http.HandlerFunc(handleHealthz))
 	if feedSvc != nil {
-		mux.Handle("GET /v1/feed", feedSvc.Handler())
+		handle("GET /v1/feed", feedSvc.Handler())
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {
-			mux.Handle("GET /v1/repos/search", searchSvc.SearchHandler())
+			handle("GET /v1/repos/search", searchSvc.SearchHandler())
 		}
 	}
-	mux.Handle("GET /v1/repos/{id}/preview", previewSvc.Handler())
-	mux.Handle("GET /v1/repos/{owner}/{name}/preview", previewSvc.Handler())
+	handle("GET /v1/repos/{id}/preview", previewSvc.Handler())
+	handle("GET /v1/repos/{owner}/{name}/preview", previewSvc.Handler())
 	var stories *walkthrough.Service
 	if len(storyServices) > 0 {
 		stories = storyServices[0]
 	}
-	mux.Handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories.Handler()))
-	mux.Handle("GET /v1/walkthroughs/{id}", verifier.Require(stories.Handler()))
+	handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories.Handler()))
+	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories.Handler()))
+	if logger != nil {
+		return telemetry.HTTP(logger, mux, patterns...)
+	}
 	return mux
 }
 
