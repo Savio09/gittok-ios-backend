@@ -3,6 +3,7 @@ package walkthrough
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -805,18 +806,21 @@ func (s *Service) Handler() http.Handler {
 			}
 			return
 		}
-		if job.State == "ready" {
-			encoded, err := encodeReadyJob(job)
-			if err != nil {
-				fail(http.StatusServiceUnavailable, "Walkthrough generation is temporarily unavailable.")
-				return
-			}
-			_, _ = w.Write(encoded)
+		encoded, err := encodeReceiptResponse(job)
+		if err != nil {
+			fail(http.StatusServiceUnavailable, "Walkthrough generation is temporarily unavailable.")
 			return
 		}
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusAccepted)
+		// Hash and write the same complete pre-compression buffer, including its
+		// newline. This proves payload completeness, not durable-key capability.
+		digest := sha256.Sum256(encoded)
+		w.Header().Set(receiptPayloadDigestHeader, hex.EncodeToString(digest[:]))
+		w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
+		status := http.StatusOK
+		if r.Method == http.MethodPost && job.State != "ready" {
+			status = http.StatusAccepted
 		}
-		_ = json.NewEncoder(w).Encode(job)
+		w.WriteHeader(status)
+		_, _ = w.Write(encoded)
 	})
 }
