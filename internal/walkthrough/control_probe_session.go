@@ -3,17 +3,32 @@ package walkthrough
 import (
 	"context"
 	"errors"
+	"sync"
 )
 
 // Release the control mutex before cancellation/AfterFunc stop operations.
 // No callback, gate operation, dependency lock or physical drain runs under mu.
 func (s *controlStore) unlockControl() {
+	if cleanup := s.unlockControlDeferred(); cleanup != nil {
+		cleanup()
+	}
+}
+
+// Callers that hold the visibility gate above control must release that outer
+// lock before invoking cleanup, including error paths. Detach this transaction's
+// callbacks before unlocking so a later transaction cannot consume them.
+func (s *controlStore) unlockControlDeferred() func() {
 	callbacks := s.afterUnlock
 	s.afterUnlock = nil
 	s.mu.Unlock()
-	for _, cancel := range callbacks {
-		cancel()
+	if len(callbacks) == 0 {
+		return nil
 	}
+	return sync.OnceFunc(func() {
+		for _, cleanup := range callbacks {
+			cleanup()
+		}
+	})
 }
 
 // Storage reads and writes share retirement, including cleanup after poison.

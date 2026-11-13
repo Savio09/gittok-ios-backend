@@ -12,7 +12,19 @@ import (
 // Only typed intent operations supply private candidates under control.mu.
 // Unlike startup reconciliation, runtime writes preserve the checkpoint and
 // incarnation and never acquire ledger/artifact ownership beneath control.
-func (s *controlStore) replaceIntentRuntimeLocked(expected uint64, candidate controlSnapshot) (err error) {
+func (s *controlStore) replaceIntentRuntimeLocked(expected uint64, candidate controlSnapshot) error {
+	oldExecutions, _ := json.Marshal(s.snapshot.Executions)
+	newExecutions, _ := json.Marshal(candidate.Executions)
+	if !bytes.Equal(oldExecutions, newExecutions) {
+		return errControlSnapshot
+	}
+	return s.commitRuntimeSnapshotLocked(expected, candidate)
+}
+
+// Only the intent wrapper and the typed repository-revocation transaction call
+// this file commit. Each owns its candidate construction/transition checks;
+// this common boundary preserves the entire audit/checkpoint and incarnation.
+func (s *controlStore) commitRuntimeSnapshotLocked(expected uint64, candidate controlSnapshot) (err error) {
 	if err = s.checkOwnerHandleLocked(controlOwner{s, s.ownerStartRevision}); err != nil {
 		return err
 	}
@@ -22,13 +34,11 @@ func (s *controlStore) replaceIntentRuntimeLocked(expected uint64, candidate con
 	oldFixed, _ := json.Marshal(struct {
 		Migration  legacyAccountingAudit
 		Accounting *controlAccountingCheckpoint
-		Executions []controlExecution
-	}{s.snapshot.Migration, s.snapshot.Accounting, s.snapshot.Executions})
+	}{s.snapshot.Migration, s.snapshot.Accounting})
 	newFixed, _ := json.Marshal(struct {
 		Migration  legacyAccountingAudit
 		Accounting *controlAccountingCheckpoint
-		Executions []controlExecution
-	}{candidate.Migration, candidate.Accounting, candidate.Executions})
+	}{candidate.Migration, candidate.Accounting})
 	if candidate.Version != s.snapshot.Version || candidate.StoreID != s.snapshot.StoreID || candidate.LedgerID != s.snapshot.LedgerID || candidate.ArtifactStoreID != s.snapshot.ArtifactStoreID || !bytes.Equal(oldFixed, newFixed) {
 		return errControlSnapshot
 	}
