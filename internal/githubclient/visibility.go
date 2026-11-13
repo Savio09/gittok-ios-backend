@@ -2,7 +2,9 @@ package githubclient
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -60,11 +62,14 @@ type visibilityReader interface {
 	GetRepo(context.Context, string, string) (Repo, error)
 }
 type visibilityEntry struct {
+	incarnation     uint64
 	epoch           uint64
 	leases, running int
 	flights         map[VisibilityIdentity]*visibilityFlight
 }
 type visibilityFlight struct {
+	generation              [16]byte
+	entryIncarnation        uint64
 	entry                   *visibilityEntry
 	identity                VisibilityIdentity
 	ctx                     context.Context
@@ -89,6 +94,9 @@ type VisibilityGate struct {
 	entries         map[int64]*visibilityEntry
 	active, waiters int
 	closed          bool
+	generation      [16]byte
+	entrySequence   uint64
+	failureRevision uint64
 }
 
 // NewVisibilityGate owns bounded current probes. onRevocation, when supplied,
@@ -98,8 +106,12 @@ func NewVisibilityGate(parent context.Context, reader visibilityReader, limits V
 	if parent == nil || reader == nil || !limits.valid() {
 		return nil, errors.New("githubclient: invalid visibility gate configuration")
 	}
+	var generation [16]byte
+	if _, err := rand.Read(generation[:]); err != nil || generation == [16]byte{} {
+		return nil, errors.New("githubclient: visibility generation unavailable")
+	}
 	ctx, cancel := context.WithCancel(parent)
-	return &VisibilityGate{ctx: ctx, cancel: cancel, reader: reader, onRevocation: onRevocation, limits: limits, entries: map[int64]*visibilityEntry{}}, nil
+	return &VisibilityGate{generation: generation, ctx: ctx, cancel: cancel, reader: reader, onRevocation: onRevocation, limits: limits, entries: map[int64]*visibilityEntry{}}, nil
 }
 func (g *VisibilityGate) Close() {
 	if g == nil {
@@ -107,13 +119,18 @@ func (g *VisibilityGate) Close() {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.closeLocked()
+}
+
+// Shutdown fences the whole generation. It does not need to advance per-ID
+// epochs, and retains every lease/running count until its actual owner returns.
+func (g *VisibilityGate) closeLocked() {
 	if g.closed {
 		return
 	}
 	g.closed = true
 	g.cancel()
 	for _, entry := range g.entries {
-		entry.epoch++
 		for _, flight := range entry.flights {
 			flight.cancel()
 		}
@@ -141,14 +158,20 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 		return nil, ErrVisibilityBusy
 	}
 	if entry == nil {
-		entry = &visibilityEntry{epoch: 1, flights: map[VisibilityIdentity]*visibilityFlight{}}
+		if g.entrySequence == math.MaxUint64 {
+			g.closeLocked()
+			g.mu.Unlock()
+			return nil, ErrVisibilitySuperseded
+		}
+		g.entrySequence++
+		entry = &visibilityEntry{incarnation: g.entrySequence, epoch: 1, flights: map[VisibilityIdentity]*visibilityFlight{}}
 		g.entries[identity.RepoID] = entry
 	}
 	if flight == nil {
 		// This is a service-owned budget, not an acquisition caller's quota.
 		// The byte bound is per response; aggregate wire bytes are a separate contract.
 		shared, cancel := context.WithTimeout(NewRequestBudget(4, 1<<20).Context(PollContext(g.ctx)), g.limits.Deadline)
-		flight = &visibilityFlight{entry: entry, identity: identity, ctx: shared, cancel: cancel, done: make(chan struct{}), startEpoch: entry.epoch}
+		flight = &visibilityFlight{generation: g.generation, entryIncarnation: entry.incarnation, entry: entry, identity: identity, ctx: shared, cancel: cancel, done: make(chan struct{}), startEpoch: entry.epoch}
 		entry.flights[identity] = flight
 		entry.running++
 		g.active++
@@ -193,7 +216,7 @@ func (g *VisibilityGate) completed(ctx context.Context, f *visibilityFlight) (*V
 	}
 	// Retain this caller's bounded lease through the actual publication decision.
 	g.leave(f, false, true)
-	return &VisibilityPermit{gate: g, entry: f.entry, identity: f.identity, epoch: f.resultEpoch, ctx: ctx}, nil
+	return &VisibilityPermit{lease: &visibilityPermitLease{gate: g, generation: f.generation, entryIncarnation: f.entryIncarnation, entry: f.entry, identity: f.identity, epoch: f.resultEpoch, ctx: ctx}}, nil
 }
 func (g *VisibilityGate) run(f *visibilityFlight) {
 	repo, err := g.reader.GetRepo(f.ctx, f.identity.Owner, f.identity.Name)
@@ -208,13 +231,21 @@ func (g *VisibilityGate) run(f *visibilityFlight) {
 		err = ErrVisibilityChanged
 	}
 	g.mu.Lock()
-	current := g.entries[f.identity.RepoID] == f.entry && f.entry.flights[f.identity] == f
+	// Shutdown/deadline may win while result classification waits for the
+	// gate. Revalidate before a concrete result can revoke another owner.
+	eligible := !g.closed && g.ctx.Err() == nil
+	if ctxErr := f.ctx.Err(); ctxErr != nil {
+		err, eligible = ctxErr, false
+	} else if !eligible {
+		err = context.Canceled
+	}
+	current := g.currentFlightLocked(f)
 	if current {
 		if err != nil {
 			g.fenceLocked(f)
 			// Permanent failures reach the source owner's bounded control transaction
 			// before another permit can publish. Retired flights never call this hook.
-			if g.onRevocation != nil && (errors.Is(err, ErrVisibilityChanged) || errors.Is(err, ErrCredentialPolicy)) {
+			if eligible && g.onRevocation != nil && (errors.Is(err, ErrVisibilityChanged) || errors.Is(err, ErrCredentialPolicy)) {
 				if invalidateErr := g.onRevocation(f.identity.RepoID); invalidateErr != nil {
 					err = errors.Join(err, invalidateErr)
 				}
@@ -235,11 +266,22 @@ func (g *VisibilityGate) run(f *visibilityFlight) {
 	g.mu.Unlock()
 	f.cancel()
 }
+func (g *VisibilityGate) currentFlightLocked(f *visibilityFlight) bool {
+	return f.generation == g.generation && g.entries[f.identity.RepoID] == f.entry && f.entry.incarnation == f.entryIncarnation && f.entry.flights[f.identity] == f
+}
 func (g *VisibilityGate) fenceLocked(f *visibilityFlight) {
-	if !f.fenced && g.entries[f.identity.RepoID] == f.entry && f.entry.flights[f.identity] == f {
-		f.entry.epoch++
-		f.fenced = true
+	if g.closed || g.ctx.Err() != nil || f.fenced || !g.currentFlightLocked(f) {
+		return
 	}
+	// Check the complete update before changing either number. Exhaustion
+	// closes this generation; no wrap or partial fence can renew permission.
+	if f.entry.epoch == math.MaxUint64 || g.failureRevision == math.MaxUint64 {
+		g.closeLocked()
+		return
+	}
+	f.entry.epoch++
+	g.failureRevision++
+	f.fenced = true
 }
 func (g *VisibilityGate) leave(f *visibilityFlight, abandoned, keepPermit bool) {
 	g.mu.Lock()
@@ -249,7 +291,7 @@ func (g *VisibilityGate) leave(f *visibilityFlight, abandoned, keepPermit bool) 
 		f.entry.leases--
 		g.waiters--
 	}
-	if abandoned && f.waiters == 0 && f.entry.flights[f.identity] == f {
+	if abandoned && f.waiters == 0 && g.currentFlightLocked(f) {
 		delete(f.entry.flights, f.identity)
 		f.cancel()
 	}
@@ -265,35 +307,44 @@ func (g *VisibilityGate) cleanupLocked(id int64, entry *visibilityEntry) {
 // Publish is single-use and fences observations invalidated by any newer failed
 // check for this numeric repository, including another receipt or former slug.
 type VisibilityPermit struct {
-	gate         *VisibilityGate
-	entry        *visibilityEntry
-	identity     VisibilityIdentity
-	epoch        uint64
-	ctx          context.Context
-	used, closed bool
+	lease *visibilityPermitLease
+}
+
+// Public value copies share the complete lease, including its single-use and
+// release state. All lease fields are immutable or protected by gate.mu.
+type visibilityPermitLease struct {
+	generation       [16]byte
+	entryIncarnation uint64
+	gate             *VisibilityGate
+	entry            *visibilityEntry
+	identity         VisibilityIdentity
+	epoch            uint64
+	ctx              context.Context
+	used, closed     bool
 }
 
 // Publish runs a short, bounded local publication callback under the gate lock.
 // The callback must not call this gate or perform network/artifact I/O. Callers
 // that also need a service lock must consistently acquire gate before service.
 func (p *VisibilityPermit) Publish(publish func() error) error {
-	if p == nil {
+	if p == nil || p.lease == nil {
 		return ErrVisibilitySuperseded
 	}
-	g := p.gate
+	lease := p.lease
+	g := lease.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if p.closed || p.used {
+	if lease.closed || lease.used {
 		return ErrVisibilitySuperseded
 	}
-	p.used = true
-	if err := p.ctx.Err(); err != nil {
+	lease.used = true
+	if err := lease.ctx.Err(); err != nil {
 		return err
 	}
 	if err := g.ctx.Err(); err != nil {
 		return err
 	}
-	if g.closed || g.entries[p.identity.RepoID] != p.entry || p.entry.epoch != p.epoch {
+	if g.closed || lease.generation != g.generation || g.entries[lease.identity.RepoID] != lease.entry || lease.entry.incarnation != lease.entryIncarnation || lease.entry.epoch != lease.epoch {
 		return ErrVisibilitySuperseded
 	}
 	if publish == nil {
@@ -302,17 +353,18 @@ func (p *VisibilityPermit) Publish(publish func() error) error {
 	return publish()
 }
 func (p *VisibilityPermit) Close() {
-	if p == nil {
+	if p == nil || p.lease == nil {
 		return
 	}
-	g := p.gate
+	lease := p.lease
+	g := lease.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if p.closed {
+	if lease.closed {
 		return
 	}
-	p.closed = true
-	p.entry.leases--
+	lease.closed = true
+	lease.entry.leases--
 	g.waiters--
-	g.cleanupLocked(p.identity.RepoID, p.entry)
+	g.cleanupLocked(lease.identity.RepoID, lease.entry)
 }

@@ -553,8 +553,8 @@ func TestVisibilityPublicationGenerationStartsPositive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer permit.Close()
-	if permit.epoch != 1 {
-		t.Fatalf("initial visibility generation=%d, wanted1", permit.epoch)
+	if permit.lease.epoch != 1 {
+		t.Fatalf("initial visibility generation=%d, wanted1", permit.lease.epoch)
 	}
 	if err := permit.Publish(func() error { return nil }); err != nil {
 		t.Fatal(err)
