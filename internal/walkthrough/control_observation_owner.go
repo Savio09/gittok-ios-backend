@@ -26,12 +26,15 @@ type probeAcquisitionAdapter struct {
 	limits  analysis.Limits
 }
 type probeAcquisitionSeed struct {
+	budget             *githubclient.RequestBudget
+	apiAttempts        int // Post-ref snapshot; the shared budget remains authoritative.
 	owner              *probeObservationOwner
 	repo               githubclient.Repo
 	commit             string
 	metadataObservedAt time.Time
 }
 type probeObservationOwner struct {
+	budget             *githubclient.RequestBudget
 	adapter            *probeAcquisitionAdapter
 	run                *probeRun
 	ctx                context.Context
@@ -105,7 +108,7 @@ func (a *probeAcquisitionAdapter) acquire(h probeHandle) (*probeAcquisitionSeed,
 			var commit string
 			commit, err = a.resolve(owner, repo)
 			if err == nil {
-				return &probeAcquisitionSeed{owner: owner, repo: repo, commit: commit, metadataObservedAt: owner.metadataObservedAt}, nil
+				return &probeAcquisitionSeed{budget: owner.budget, apiAttempts: owner.budget.AttemptsUsed(), owner: owner, repo: repo, commit: commit, metadataObservedAt: owner.metadataObservedAt}, nil
 			}
 		}
 	}
@@ -133,7 +136,8 @@ func (a *probeAcquisitionAdapter) ownerFor(run *probeRun) (*probeObservationOwne
 	if i == nil || !run.session.eligible || i.State != "probe" || i.Interest != "attached" {
 		return nil, errProbeOwner
 	}
-	owner := &probeObservationOwner{adapter: a, run: run, ctx: githubclient.NewRequestBudget(a.limits.MaxAPICalls, a.limits.MaxResponseBytes).Context(run.ctx), requested: githubclient.RepositorySlug{Owner: i.RequestedOwner, Name: i.RequestedName}}
+	budget := githubclient.NewRequestBudget(a.limits.MaxAPICalls, a.limits.MaxResponseBytes)
+	owner := &probeObservationOwner{budget: budget, adapter: a, run: run, ctx: budget.Context(run.ctx), requested: githubclient.RepositorySlug{Owner: i.RequestedOwner, Name: i.RequestedName}}
 	run.observation = owner
 	return owner, nil
 }

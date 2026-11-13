@@ -22,6 +22,7 @@ const DefaultMaxResponseBytes = 16 << 20
 // Context can attach the same budget to independently cancelled shared work.
 type RequestBudget struct {
 	mu            sync.Mutex
+	maximum       int
 	remaining     int
 	responseBytes int
 }
@@ -34,7 +35,18 @@ func NewRequestBudget(maxCalls, maxResponseBytes int) *RequestBudget {
 	if maxResponseBytes <= 0 || maxResponseBytes > 32<<20 {
 		maxResponseBytes = DefaultMaxResponseBytes
 	}
-	return &RequestBudget{remaining: maxCalls, responseBytes: maxResponseBytes}
+	return &RequestBudget{maximum: maxCalls, remaining: maxCalls, responseBytes: maxResponseBytes}
+}
+
+// AttemptsUsed snapshots actual RoundTrips consumed from this budget, including
+// redirects and failed requests. It neither reserves calls nor measures bytes.
+func (b *RequestBudget) AttemptsUsed() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.maximum - b.remaining
 }
 
 type budgetKey struct{}

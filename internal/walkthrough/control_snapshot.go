@@ -63,6 +63,15 @@ type controlAccountingObservation struct {
 	ReviewRequired       bool   `json:"review_required"`
 	GlobalReviewRequired bool   `json:"global_review_required,omitempty"`
 }
+
+// Admission audit is immutable provenance, never a live admission capability.
+// Missing legacy audit cannot be inferred from requested/canonical identities.
+type controlAdmissionAudit struct {
+	Version                int       `json:"version"`
+	VerifiedRequestedAlias bool      `json:"verified_requested_alias"`
+	MetadataObservedAt     time.Time `json:"metadata_observed_at"`
+}
+
 type controlIntent struct {
 	ID                 string                     `json:"id"`
 	Principal          string                     `json:"principal"`
@@ -86,6 +95,7 @@ type controlIntent struct {
 	ExecutionID        string                     `json:"execution_id,omitempty"`
 	ArtifactID         string                     `json:"artifact_id,omitempty"`
 	LegacyVersion      int                        `json:"legacy_version,omitempty"`
+	AdmissionAudit     *controlAdmissionAudit     `json:"admission_audit,omitempty"`
 	GrowthCeiling      int                        `json:"growth_ceiling"`
 }
 type controlExecution struct {
@@ -245,6 +255,11 @@ func validateControlIntent(i controlIntent) error {
 		// has no terminal timestamp until that irreversible terminal outcome.
 		// Updated is not the publication time and may change after publication.
 		if (active || i.State == "ready") && !i.Terminal.IsZero() || !active && i.State != "ready" && i.Terminal.IsZero() {
+			return errControlSnapshot
+		}
+	}
+	if a := i.AdmissionAudit; a != nil {
+		if a.Version != 1 || !a.VerifiedRequestedAlias || i.State == "probe" || i.LegacyVersion != 0 || i.ExecutionID == "" || i.Identity == nil || i.Descriptor == nil || i.Admitted.IsZero() || a.MetadataObservedAt.IsZero() || !validControlTime(a.MetadataObservedAt) || a.MetadataObservedAt.Before(i.Created) || a.MetadataObservedAt.After(i.Admitted) {
 			return errControlSnapshot
 		}
 	}
@@ -488,6 +503,10 @@ func cloneControlSnapshot(s controlSnapshot) controlSnapshot {
 	s.Intents = append([]controlIntent(nil), s.Intents...)
 	for n := range s.Intents {
 		i := &s.Intents[n]
+		if i.AdmissionAudit != nil {
+			v := *i.AdmissionAudit
+			i.AdmissionAudit = &v
+		}
 		if i.Identity != nil {
 			v := *i.Identity
 			i.Identity = &v
