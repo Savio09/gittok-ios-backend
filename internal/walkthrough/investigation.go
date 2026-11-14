@@ -33,7 +33,7 @@ type PublicGitHub interface {
 // Investigation owns one absolute deadline and cumulative quotas. It is used by
 // a single job worker; all tool calls, including follow-ups, use this same owner.
 type Investigation struct {
-	github         PublicGitHub
+	github         investigationSource
 	ctx            context.Context
 	cancel         context.CancelFunc
 	limits         analysis.Limits

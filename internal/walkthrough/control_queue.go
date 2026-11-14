@@ -9,6 +9,12 @@ import (
 )
 
 type queuedExecution struct {
+	admittedRevision            uint64
+	seed                        *probeAcquisitionSeed
+	start                       chan struct{}
+	selected                    bool
+	worker                      *executionWorker
+	workerErr                   error
 	runtime                     *intentRuntime
 	id                          string
 	generation                  uint64
@@ -18,7 +24,7 @@ type queuedExecution struct {
 	created, deadline           time.Time
 	reservation                 artifactReservation
 	creator                     *probeSession
-	handle                      *githubclient.QueuedAdmission
+	handle                      *githubclient.ExecutionAdmission
 	timer                       *time.Timer
 	wake                        chan struct{}
 	accepted, eligible, cleaned bool // control.mu
@@ -38,6 +44,9 @@ func (r *intentRuntime) requestQueueEndLocked(q *queuedExecution, end githubclie
 		return
 	}
 	q.eligible = false
+	if q.worker != nil {
+		r.owner.store.afterUnlock = append(r.owner.store.afterUnlock, q.worker.cancel)
+	}
 	if q.end == 0 {
 		q.end = end
 	}
@@ -58,6 +67,8 @@ func (q *queuedExecution) run() {
 	select {
 	case <-q.timer.C:
 	case <-q.wake:
+	case <-q.start:
+		q.executeWorker()
 	}
 	r := q.runtime
 	s := r.owner.store
@@ -133,8 +144,15 @@ func (q *queuedExecution) run() {
 }
 func (q *queuedExecution) releaseResources() {
 	q.timer.Stop()
-	err := q.runtime.offline.artifacts.Release(q.reservation)
 	s := q.runtime.owner.store
+	s.mu.Lock()
+	released, failed := q.released, q.releaseErr != nil
+	s.unlockControl()
+	if released || failed {
+		return
+	}
+	err := q.runtime.offline.artifacts.Release(q.reservation)
+	s = q.runtime.owner.store
 	s.mu.Lock()
 	q.releaseErr = err
 	q.released = err == nil
@@ -174,9 +192,13 @@ func (h *queuedExecutionGuard) ValidateQueue(id githubclient.QueueIdentity) (git
 		if e.Identity != q.identity || e.ContentKey != q.key {
 			return 0, errProbeOwner
 		}
-		if e.State == executionQueued && e.Generation == q.generation {
+		if activeExecutionState(e.State) && e.Generation == q.generation {
 			// Local stop/expiry retirement is NOT a durable terminal acknowledgement.
 			return githubclient.QueueNeedsTerminalCommit, nil
+		}
+		if e.State == executionReady && e.Generation == q.generation && q.worker != nil && q.worker.returned && q.released {
+			h.cleanup = true
+			return githubclient.QueueRetired, nil
 		}
 		if activeExecutionState(e.State) || e.State == executionReady || e.Generation != q.generation+1 {
 			return 0, errProbeOwner
@@ -223,10 +245,17 @@ func (h *queuedExecutionGuard) TerminateQueue(end githubclient.QueueEnd) (github
 			continue
 		}
 		found = true
-		if e.State != executionQueued || e.Generation != q.generation || e.Generation == math.MaxUint64 {
+		if !activeExecutionState(e.State) || e.Generation != q.generation || e.Generation == math.MaxUint64 {
 			return githubclient.CommitNotCommitted, errProbeOwner
 		}
 		now = laterControlTime(now, e.Updated)
+		if q.worker != nil && q.workerErr != nil && end == githubclient.QueueStopped && !r.stopping {
+			state, reason = executionFailed, "generation_failed"
+		}
+		if q.worker != nil {
+			e.APIAttempts = q.seed.budget.AttemptsUsed()
+		}
+		e.Publication = nil
 		e.Generation++
 		e.State = state
 		e.Reason = reason
@@ -248,6 +277,10 @@ func (h *queuedExecutionGuard) TerminateQueue(end githubclient.QueueEnd) (github
 			i.ArtifactID = ""
 		}
 	}
+	cooldown := time.Time{}
+	if state == executionFailed {
+		cooldown = q.failureCooldownCandidate(&candidate, now)
+	}
 	if err := s.commitRuntimeSnapshotLocked(s.snapshot.Revision, candidate); err != nil {
 		if s.failed {
 			r.requestQueueEndLocked(q, githubclient.QueueStopped)
@@ -255,6 +288,13 @@ func (h *queuedExecutionGuard) TerminateQueue(end githubclient.QueueEnd) (github
 			return githubclient.CommitUncertain, err
 		}
 		return githubclient.CommitNotCommitted, err
+	}
+	if !cooldown.IsZero() {
+		if err := r.policy.restoreFailureUntil(canonicalAdmissionTarget(q.identity.RepoID), cooldown); err != nil {
+			s.poisonLocked()
+			h.cleanup = true
+			return githubclient.CommitUncertain, err
+		}
 	}
 	h.cleanup = true
 	return githubclient.CommitAcknowledged, nil
@@ -286,4 +326,25 @@ func (h *queuedExecutionGuard) Unlock() func() error {
 		}
 		return err
 	}
+}
+
+func (q *queuedExecution) admissionCurrentLocked() bool {
+	if q.worker != nil {
+		if q.worker.publication != nil && q.worker.publication.prepared {
+			return !q.worker.returned && q.worker.publication.ctx.Err() == nil && q.runtime.now().Before(q.worker.publication.options.Publication.Deadline)
+		}
+		return !q.worker.returned && q.worker.ctx.Err() == nil
+	}
+	return q.runtime.now().Before(q.deadline)
+}
+
+func (q *queuedExecution) failureCooldownCandidate(candidate *controlSnapshot, terminal time.Time) time.Time {
+	until := terminal.Add(q.runtime.policy.limits.FailureCooldown)
+	for n := range candidate.Intents {
+		i := &candidate.Intents[n]
+		if i.ExecutionID == q.id && i.State == "failed" {
+			i.CooldownUntil = until
+		}
+	}
+	return until
 }

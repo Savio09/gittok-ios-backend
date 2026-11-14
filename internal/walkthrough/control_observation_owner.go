@@ -246,6 +246,15 @@ func (h *probeObservationGuard) matching(slug githubclient.RepositorySlug) []git
 			found = append(found, githubclient.VisibilityIdentity{RepoID: i.Identity.RepoID, Owner: i.Identity.Owner, Name: i.Identity.Name})
 		}
 	}
+	// Retained worker associations survive durable revocation until actual
+	// return and gate barrier cleanup. Historical tombstones alone do not.
+	for _, q := range r.queues {
+		if q.worker != nil && !q.cleaned {
+			if normalizedObservationSlug(q.identity.Owner, q.identity.Name) == slug || q.seed.owner.requested == slug {
+				found = append(found, githubclient.VisibilityIdentity{RepoID: q.identity.RepoID, Owner: q.identity.Owner, Name: q.identity.Name})
+			}
+		}
+	}
 	for _, a := range r.associations {
 		if a.owner.requested == slug || normalizedObservationSlug(a.repo.Owner, a.repo.Name) == slug {
 			found = append(found, githubclient.VisibilityIdentity{RepoID: a.repo.ID, Owner: a.repo.Owner, Name: a.repo.Name})

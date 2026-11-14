@@ -13,6 +13,8 @@ type admitProbeResult struct {
 	kind        githubclient.AdmissionKind
 }
 type probeAdmission struct {
+	accountingTurn *admissionAccountingTurn
+
 	ready       *readyReuseProof
 	seed        *probeAcquisitionSeed
 	descriptor  contentIdentityDescriptor
@@ -95,20 +97,13 @@ func (a *probeAcquisitionAdapter) admitSeed(seed *probeAcquisitionSeed) (answer 
 	if err != nil {
 		return admitProbeResult{}, err
 	}
-	inventory, err := o.ledger.Inventory()
-	if err != nil {
-		s.mu.Lock()
-		s.poisonLocked()
-		s.unlockControl()
-		return admitProbeResult{}, err
-	}
 	s.mu.Lock()
 	observation := probeObservationGuard{seed.owner, a.gate}
 	if err = observation.validate(); err == nil && (seed.owner.run.seed != seed || seed.owner.run.admission != nil) {
 		err = errProbeOwner
 	}
 	if err == nil {
-		seed.owner.run.admission = &probeAdmission{seed: seed, descriptor: descriptor, key: key, inventory: inventory}
+		seed.owner.run.admission = &probeAdmission{seed: seed, descriptor: descriptor, key: key}
 	}
 	s.unlockControl()
 	if err != nil {
@@ -122,7 +117,7 @@ func (a *probeAcquisitionAdapter) admitSeed(seed *probeAcquisitionSeed) (answer 
 			return admitProbeResult{}, err
 		}
 		defer permit.Close()
-		if err := a.gate.AdmitReady(seed.owner, permit); err != nil {
+		if err := a.admitReadyAccounted(seed, permit); err != nil {
 			return admitProbeResult{}, err
 		}
 		s.mu.Lock()
@@ -130,7 +125,7 @@ func (a *probeAcquisitionAdapter) admitSeed(seed *probeAcquisitionSeed) (answer 
 		s.unlockControl()
 		return answer, nil
 	}
-	result, err := a.gate.AdmitOwned(seed.owner, nil)
+	result, err := a.admitOwnedAccounted(seed, nil)
 	if err != nil {
 		return admitProbeResult{}, err
 	}
@@ -147,7 +142,7 @@ func (a *probeAcquisitionAdapter) admitSeed(seed *probeAcquisitionSeed) (answer 
 		// Resource cleanup precedes the driver's outer returned defer. Only an
 		// acknowledged registry assignment transfers this lease to queue ownership.
 		defer func() { returnErr = errors.Join(returnErr, a.releasePreparation(seed, prepared)) }()
-		result, err = a.gate.AdmitOwned(seed.owner, result.Preparation)
+		result, err = a.admitOwnedAccounted(seed, result.Preparation)
 		if err != nil {
 			return admitProbeResult{}, err
 		}
@@ -205,7 +200,7 @@ func (a *probeAcquisitionAdapter) prepareQueued(seed *probeAcquisitionSeed) (*qu
 	s := r.owner.store
 	s.mu.Lock()
 	guard := probeAdmissionGuard{owner: seed.owner, gate: a.gate}
-	if err := guard.ValidateAdmission(); err != nil {
+	if err := guard.validateStructure(); err != nil {
 		s.unlockControl()
 		return nil, err
 	}
@@ -216,7 +211,7 @@ func (a *probeAcquisitionAdapter) prepareQueued(seed *probeAcquisitionSeed) (*qu
 		return nil, errIntentRequest
 	}
 	id, err := newIntentID(s.snapshot)
-	q := &queuedExecution{preparation: guard.plan.preparation, runtime: r, id: id, generation: 1, identity: guard.plan.descriptor.Identity, descriptor: guard.plan.descriptor, key: guard.plan.key, created: now.UTC(), deadline: deadline, creator: seed.owner.run.session, wake: make(chan struct{}, 1)}
+	q := &queuedExecution{seed: seed, start: make(chan struct{}, 1), preparation: guard.plan.preparation, runtime: r, id: id, generation: 1, identity: guard.plan.descriptor.Identity, descriptor: guard.plan.descriptor, key: guard.plan.key, created: now.UTC(), deadline: deadline, creator: seed.owner.run.session, wake: make(chan struct{}, 1)}
 	if err == nil {
 		_, err = guard.admissionCandidate(q, true)
 	}
@@ -241,9 +236,9 @@ func (o *probeObservationOwner) LockAdmission(g *githubclient.VisibilityGate) gi
 	return &probeAdmissionGuard{owner: o, gate: g}
 }
 func (h *probeAdmissionGuard) Unlock() func() {
-	return h.owner.adapter.runtime.owner.store.unlockControlDeferred()
+	return unlockAdmissionAccounting(h.owner.adapter.runtime.owner.store, h.owner.run.admission)
 }
-func (h *probeAdmissionGuard) ValidateAdmission() error {
+func (h *probeAdmissionGuard) validateStructure() error {
 	o := h.owner
 	r := o.adapter.runtime
 	s := r.owner.store
@@ -258,10 +253,6 @@ func (h *probeAdmissionGuard) ValidateAdmission() error {
 	if a == nil || a.owner != o || p.seed.repo.ID != a.repo.ID || p.seed.repo.Owner != a.repo.Owner || p.seed.repo.Name != a.repo.Name || p.descriptor.Identity != (Identity{RepoID: a.repo.ID, Owner: a.repo.Owner, Name: a.repo.Name, Commit: o.run.resolvedCommit}) {
 		return errProbeOwner
 	}
-	if !controlCheckpointMatchesInventory(s.snapshot.Accounting, p.inventory) {
-		s.poisonLocked()
-		return errControlAccountingUnreconciled
-	}
 	source, err := sourceIdentityFor(p.descriptor.Identity)
 	if err != nil || s.accountingBarriers.Blocks(source) {
 		return errControlAccountingUnreconciled
@@ -270,6 +261,21 @@ func (h *probeAdmissionGuard) ValidateAdmission() error {
 		return errProbeOwner
 	}
 	h.plan = p
+	return nil
+}
+func (h *probeAdmissionGuard) ValidateAdmission() error {
+	if err := h.validateStructure(); err != nil {
+		return err
+	}
+	r := h.owner.adapter.runtime
+	turn := h.plan.accountingTurn
+	if turn == nil || turn.owner != r.offline || turn.plan != h.plan {
+		return errProbeOwner
+	}
+	if !controlCheckpointMatchesInventory(r.owner.store.snapshot.Accounting, h.plan.inventory) {
+		r.owner.store.poisonLocked()
+		return errControlAccountingUnreconciled
+	}
 	return nil
 }
 func (h *probeAdmissionGuard) ExistingQueue() (*githubclient.QueuedAdmission, error) {
@@ -290,7 +296,7 @@ func (h *probeAdmissionGuard) ExistingQueue() (*githubclient.QueuedAdmission, er
 			continue
 		}
 		q := r.queues[e.ID]
-		if e.State != executionQueued || q == nil || !q.eligible || q.handle == nil || !r.now().Before(q.deadline) || e.Generation != q.generation {
+		if q == nil || !q.eligible || q.handle == nil || !q.admissionCurrentLocked() || e.Generation != q.generation {
 			return nil, ErrSourceUnavailable
 		}
 		h.target = q
@@ -341,7 +347,7 @@ func (h *probeAdmissionGuard) admissionCandidate(q *queuedExecution, create bool
 		identity, descriptor := q.identity, q.descriptor
 		i.Identity, i.Descriptor = &identity, &descriptor
 		i.ContentKey, i.ExecutionID = q.key, q.id
-		i.State = "queued"
+		i.State = string(executionIn(&candidate, q.id).State)
 		i.Admitted = laterControlTime(laterControlTime(now, i.Updated), h.plan.seed.metadataObservedAt)
 		i.Updated = i.Admitted
 		i.AdmissionAudit = &controlAdmissionAudit{Version: 1, VerifiedRequestedAlias: true, MetadataObservedAt: h.plan.seed.metadataObservedAt}
@@ -360,7 +366,7 @@ func (h *probeAdmissionGuard) CommitAdmission(handle *githubclient.QueuedAdmissi
 	if err := h.ValidateAdmission(); err != nil {
 		return githubclient.CommitNotCommitted, err
 	}
-	if h.target == nil || (handle != nil && h.target.handle != handle) || (handle == nil && h.target != h.plan.prepared) || !r.now().Before(h.target.deadline) {
+	if h.target == nil || (handle != nil && h.target.handle != handle) || (handle == nil && h.target != h.plan.prepared) || !h.target.admissionCurrentLocked() {
 		return githubclient.CommitNotCommitted, errProbeOwner
 	}
 	if err := s.commitRuntimeSnapshotLocked(s.snapshot.Revision, h.candidate); err != nil {
@@ -383,6 +389,7 @@ func (h *probeAdmissionGuard) AcceptQueue(handle *githubclient.QueuedAdmission) 
 	if fresh {
 		q.handle = handle
 		q.accepted = true
+		q.admittedRevision = s.snapshot.Revision
 		q.eligible = true
 		r.queues[q.id] = q
 		s.afterUnlock = append(s.afterUnlock, func() { go q.run() })
@@ -395,7 +402,7 @@ func (h *probeAdmissionGuard) AcceptQueue(handle *githubclient.QueuedAdmission) 
 	h.plan.result = admitProbeResult{observation: observeIntent(*r.intentLocked(session.id)), kind: githubclient.AdmissionQueued}
 	if r.stopping || r.ctx.Err() != nil {
 		r.requestQueueEndLocked(q, githubclient.QueueStopped)
-	} else if !r.now().Before(q.deadline) {
+	} else if !q.admissionCurrentLocked() {
 		r.requestQueueEndLocked(q, githubclient.QueueExpired)
 	}
 	return q.eligible

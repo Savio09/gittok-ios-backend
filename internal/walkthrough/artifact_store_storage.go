@@ -277,8 +277,32 @@ func (s *artifactStore) atPhase(phase artifactStorePhase, file *os.File) error {
 // publishing permit for ref, and separately commit ready under current control
 // and visibility ownership. No store success can replace those gates.
 func (s *artifactStore) Put(handle artifactReservation, encoded []byte, ref artifactReference, descriptor contentIdentityDescriptor) error {
+	_, err := s.PutWithDisposition(handle, encoded, ref, descriptor)
+	return err
+}
+
+// PutWithDisposition reports this invocation's actual lease transition under
+// the same mutex as I/O. A deadline error alone cannot distinguish a retained
+// reservation from a fully durable orphan whose reservation was consumed.
+func (s *artifactStore) PutWithDisposition(handle artifactReservation, encoded []byte, ref artifactReference, descriptor contentIdentityDescriptor) (artifactWriteDisposition, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	lease, leaseErr := s.leaseLocked(handle)
+	err := s.putLocked(handle, encoded, ref, descriptor)
+	if leaseErr != nil {
+		return artifactWriteRefused, err
+	}
+	if s.leases[handle.token] != lease {
+		// putLocked removes only this valid lease, after durable readback.
+		return artifactWriteDurable, err
+	}
+	if !s.failed && !s.closed && lease.created == nil {
+		return artifactWriteUnstarted, err
+	}
+	return artifactWriteRetained, err
+}
+
+func (s *artifactStore) putLocked(handle artifactReservation, encoded []byte, ref artifactReference, descriptor contentIdentityDescriptor) error {
 	if err := s.checkLocked(); err != nil {
 		return s.poison()
 	}

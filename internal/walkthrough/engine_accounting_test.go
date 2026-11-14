@@ -87,7 +87,7 @@ func TestEngineAccountingCopiedUnknownReceiptCannotReplayOrRefund(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, second, err := e.reserveRevisionPair("copy-unknown", 0, prepared.maximum, prepared.maximum)
+			first, second, err := reserveTestRevisionPair(e, "copy-unknown", 0, prepared.maximum, prepared.maximum)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,7 +236,7 @@ func TestEngineAccountingPairReserveAndCleanupFailuresBothSurvive(t *testing.T) 
 		t.Fatal(err)
 	}
 	armed = true
-	first, second, err := e.reserveRevisionPair("pair-uncertain", 0, 40, 40)
+	first, second, err := reserveTestRevisionPair(e, "pair-uncertain", 0, 40, 40)
 	if first != nil || second != nil || !errors.Is(err, ErrProviderUnavailable) || !errors.Is(err, generation.ErrLedgerUnavailable) || err.Error() != ErrProviderUnavailable.Error() {
 		t.Fatalf("lost pair failure: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestEngineAccountingCleanupCopiesRetireOnceAndRememberFailure(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, second, err := e.reserveRevisionPair("cleanup-once", 0, 40, 40)
+			first, second, err := reserveTestRevisionPair(e, "cleanup-once", 0, 40, 40)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +318,7 @@ func TestEngineAccountingRejectsDuplicateForeignAndMissingReceiptAuthority(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, second, err := e.reserveRevisionPair("invalid-receipt", 0, 40, 40)
+	first, second, err := reserveTestRevisionPair(e, "invalid-receipt", 0, 40, 40)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestEngineAccountingFreshReserveAndReceiptRecheckKeepCause(t *testing.T) {
 			}
 			var receipt, other *reservedCall
 			if recheck {
-				receipt, other, err = e.reserveRevisionPair("recheck", 0, 40, 40)
+				receipt, other, err = reserveTestRevisionPair(e, "recheck", 0, 40, 40)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -404,7 +404,7 @@ func TestEngineAccountingPairDuplicateNeverRefundsPreexistingSecond(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, second, err := e.reserveRevisionPair("duplicate-second", 0, 40, 40)
+			first, second, err := reserveTestRevisionPair(e, "duplicate-second", 0, 40, 40)
 			if first != nil || second != nil || !errors.Is(err, ErrProviderUnavailable) {
 				t.Fatal("duplicate pair authorized calls")
 			}

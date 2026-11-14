@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
@@ -25,6 +26,9 @@ type offlineAdmissionConfig struct {
 	SourcePolicySHA256, OperatorRevision  string
 }
 type offlineAdmissionOwner struct {
+	workers      *offlineWorkerPool
+	accountingMu *sync.Mutex // Acquire only outside gate/control; serializes inventory acknowledgement.
+
 	runtime             *intentRuntime
 	adapter             *probeAcquisitionAdapter
 	ledger              *generation.Ledger
@@ -85,7 +89,7 @@ func openOfflineAdmissionOwner(ctx context.Context, cfg offlineAdmissionConfig, 
 		_ = runtime.Close(context.Background())
 		return nil, err
 	}
-	owner := &offlineAdmissionOwner{runtime: runtime, adapter: adapter, ledger: ledger, artifacts: artifacts, descriptor: descriptor, queueTimeout: cfg.QueueTimeout, maxCalls: cfg.Engine.MaxCalls, maxGenerationMicros: cfg.Engine.MaxJobMicros}
+	owner := &offlineAdmissionOwner{accountingMu: &sync.Mutex{}, runtime: runtime, adapter: adapter, ledger: ledger, artifacts: artifacts, descriptor: descriptor, queueTimeout: cfg.QueueTimeout, maxCalls: cfg.Engine.MaxCalls, maxGenerationMicros: cfg.Engine.MaxJobMicros}
 	store.mu.Lock()
 	runtime.offline = owner
 	runtime.queues = make(map[string]*queuedExecution, 64)
@@ -113,6 +117,9 @@ func (o *offlineAdmissionOwner) Close(ctx context.Context) error {
 	s.unlockControl()
 	if !closed {
 		return err
+	}
+	if o.workers != nil {
+		<-o.workers.done
 	}
 	return errors.Join(err, o.artifacts.Close(), o.ledger.Close())
 }

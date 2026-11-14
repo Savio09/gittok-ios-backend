@@ -52,6 +52,7 @@ func (g *VisibilityGate) LookupOwned(owner ObservationOwner, slug RepositorySlug
 // Only its exact callback can request removal; the registry stays until both
 // slug barriers and the control owner's actual-return proof permit removal.
 type lookupSeed struct {
+	execution            *queuedAdmissionState // A worker borrows its execution's retained pin.
 	owner                ObservationOwner
 	requested, canonical RepositorySlug
 	pin                  ownedPin
@@ -141,7 +142,11 @@ func (g *VisibilityGate) sweepLookupSeedsLocked() {
 		}
 		if released {
 			delete(g.lookupSeeds, seed)
-			g.dropOwnedPinLocked(seed.pin)
+			if seed.execution == nil {
+				g.dropOwnedPinLocked(seed.pin)
+			} else {
+				g.completeQueuedLocked(seed.execution)
+			}
 		}
 	}
 }

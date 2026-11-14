@@ -37,6 +37,7 @@ type reservedCallState struct {
 	jobID            string
 	call             int
 	reservation      generation.Reservation
+	plan             engineCallPlan
 	consumed         bool
 	cleanupAttempted bool
 	cleanupErr       error

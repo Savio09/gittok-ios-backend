@@ -26,7 +26,7 @@ func (a *probeAcquisitionAdapter) prepareReadyReuse(seed *probeAcquisitionSeed) 
 	s := r.owner.store
 	s.mu.Lock()
 	guard := probeAdmissionGuard{owner: seed.owner, gate: a.gate}
-	if err := guard.ValidateAdmission(); err != nil {
+	if err := guard.validateStructure(); err != nil {
 		s.unlockControl()
 		return false, err
 	}
@@ -67,7 +67,7 @@ func (a *probeAcquisitionAdapter) prepareReadyReuse(seed *probeAcquisitionSeed) 
 	}
 	s.mu.Lock()
 	guard = probeAdmissionGuard{owner: seed.owner, gate: a.gate}
-	err = guard.ValidateAdmission()
+	err = guard.validateStructure()
 	if err == nil {
 		guard.plan.ready = &readyReuseProof{execution: e, artifact: restored}
 	}
@@ -167,5 +167,5 @@ func (h *readyAdmissionGuard) AcceptReady() {
 }
 func (h *readyAdmissionGuard) PoisonUncertain() { h.owner.adapter.runtime.owner.store.poisonLocked() }
 func (h *readyAdmissionGuard) Unlock() func() {
-	return h.owner.adapter.runtime.owner.store.unlockControlDeferred()
+	return unlockAdmissionAccounting(h.owner.adapter.runtime.owner.store, h.owner.run.admission)
 }

@@ -150,7 +150,7 @@ type controlEnvelope struct {
 }
 
 func validateControlCall(c controlCall) error {
-	if c.Ordinal < 1 || c.Ordinal > 16 || c.ID != "responses-v1-"+strconv.Itoa(c.Ordinal) || !idPattern.MatchString(c.Model) || !validSHA256Digest(c.PolicySHA256) || c.MaxInputBytes < 1 || c.MaxInputBytes > 4<<20 || c.MaxOutputTokens < 2 || c.MaxOutputTokens > 64000 || c.MaximumMicros <= 0 {
+	if c.Ordinal < 1 || c.Ordinal > 16 || c.ID != "responses-v1-"+strconv.Itoa(c.Ordinal) || !idPattern.MatchString(c.Model) || !validSHA256Digest(c.PolicySHA256) || c.MaxInputBytes < 1 || c.MaxInputBytes > 4<<20 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 64000 || c.MaximumMicros <= 0 {
 		return errControlSnapshot
 	}
 	if c.Role != "writer" && c.Role != "reviewer" && c.Role != "rewrite" {
@@ -326,11 +326,21 @@ func validateControlExecution(e controlExecution) error {
 	remaining := e.MaxGenerationMicros
 	allSettled, accountingFinal := true, true
 	for _, c := range e.Calls {
-		if validateControlCall(c) != nil || ordinals[c.Ordinal] || c.Ordinal > e.MaxCalls || c.MaximumMicros > remaining {
+		if validateControlCall(c) != nil || ordinals[c.Ordinal] || c.Ordinal > e.MaxCalls || c.MaximumMicros > e.MaxGenerationMicros {
 			return errControlSnapshot
 		}
 		ordinals[c.Ordinal] = true
-		remaining -= c.MaximumMicros
+		charge := c.MaximumMicros
+		if c.Disposition == "settled" {
+			charge = *c.ActualMicros
+		}
+		if c.Disposition == "not_reserved" {
+			charge = 0
+		}
+		if charge > remaining {
+			return errControlSnapshot
+		}
+		remaining -= charge
 		// Proven absence can close an abandoned execution's accounting, but
 		// cannot justify publishing work that never incurred a verified call.
 		if c.Disposition == "not_reserved" && (active || e.State == executionReady) {

@@ -34,6 +34,19 @@ type artifactReservation struct {
 	store             *artifactStore
 	token, artifactID string
 }
+type artifactWriteDisposition uint8
+
+const (
+	// Refused never grants ownership, including for an already consumed handle.
+	artifactWriteRefused artifactWriteDisposition = iota
+	// Unstarted retains a healthy, uncreated reservation that Release can consume.
+	artifactWriteUnstarted
+	// Retained preserves capacity after uncertainty; it is not permission to release.
+	artifactWriteRetained
+	// Durable means this call consumed its lease after fsync/readback, even if late.
+	artifactWriteDurable
+)
+
 type artifactLeaseState struct {
 	request    artifactReservationRequest
 	artifactID string
@@ -119,6 +132,42 @@ func (s *artifactStore) Reserve(req artifactReservationRequest) (artifactReserva
 		}
 		s.leases[token] = &artifactLeaseState{request: req, artifactID: id}
 		return artifactReservation{store: s, token: token, artifactID: id}, nil
+	}
+	return artifactReservation{}, errArtifactStoreUnavailable
+}
+
+// Rebind transfers prepaid capacity without releasing it. The caller must have
+// acknowledged the execution transition; this store does not grant execution or
+// publication permission. Old expiry does not undo a previously committed claim.
+func (s *artifactStore) Rebind(handle artifactReservation, expected artifactReservationRequest, generation uint64, deadline time.Time) (artifactReservation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkLocked(); err != nil {
+		return artifactReservation{}, s.poison()
+	}
+	lease, err := s.leaseLocked(handle)
+	if err != nil {
+		return artifactReservation{}, err
+	}
+	now := s.now()
+	want := expected
+	want.Deadline = lease.request.Deadline
+	if lease.created != nil || lease.request != want || !expected.Deadline.Equal(lease.request.Deadline) || generation == 0 || generation < lease.request.Generation || (deadline.UTC().Year() < 1 || deadline.UTC().Year() > 9999) || !deadline.After(now) || deadline.Sub(now) > maxArtifactTTL {
+		return artifactReservation{}, errArtifactStoreLease
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		token, err := artifactRandomID()
+		if err != nil {
+			return artifactReservation{}, s.poison()
+		}
+		if _, exists := s.leases[token]; exists {
+			continue
+		}
+		lease.request.Generation = generation
+		lease.request.Deadline = deadline
+		delete(s.leases, handle.token)
+		s.leases[token] = lease
+		return artifactReservation{store: s, token: token, artifactID: handle.artifactID}, nil
 	}
 	return artifactReservation{}, errArtifactStoreUnavailable
 }

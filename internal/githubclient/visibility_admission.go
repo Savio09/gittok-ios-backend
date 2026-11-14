@@ -179,6 +179,10 @@ type admissionPreparationState struct {
 }
 type QueuedAdmission struct{ state *queuedAdmissionState }
 type queuedAdmissionState struct {
+	requested         RepositorySlug
+	finalizing        bool
+	worker            *workerLeaseState
+	workerPending     bool
 	gate              *VisibilityGate
 	generation        [16]byte
 	id                uint64
@@ -356,7 +360,7 @@ func (g *VisibilityGate) AdmitOwned(owner AdmissionOwner, preparation *Admission
 			return AdmissionResult{}, ErrVisibilitySuperseded
 		}
 	}
-	state := &queuedAdmissionState{gate: g, generation: g.generation, id: p.id, owner: binding.Owner, identity: QueueIdentity{ExecutionID: binding.ExecutionID, Generation: binding.Generation, Identity: seed.identity}, pin: p.pin, completion: &QueueCompletion{done: make(chan struct{})}}
+	state := &queuedAdmissionState{gate: g, generation: g.generation, id: p.id, owner: binding.Owner, requested: seed.requested, identity: QueueIdentity{ExecutionID: binding.ExecutionID, Generation: binding.Generation, Identity: seed.identity}, pin: p.pin, completion: &QueueCompletion{done: make(chan struct{})}}
 	state.completion.owner = state
 	queue := &QueuedAdmission{state: state}
 	if g.queuedAdmissions == nil {
@@ -414,13 +418,45 @@ func (q *QueuedAdmission) Terminate(reason QueueEnd) (TerminationStatus, *QueueC
 		g.unlockVisibility()
 		return TerminationRefused, nil, ErrVisibilitySuperseded
 	}
-	if s.running {
+	if s.worker != nil && !s.worker.returned {
+		if !s.running {
+			guard := s.worker.owner.LockWorker(g)
+			if err := guard.ValidateWorker(s.identity, true); err != nil {
+				if cleanup := guard.Unlock(); cleanup != nil {
+					g.afterUnlock = append(g.afterUnlock, cleanup)
+				}
+				g.unlockVisibility()
+				return TerminationRefused, s.completion, err
+			}
+			s.attempt = &QueueTerminationAttempt{state: &queueTerminationAttemptState{done: make(chan struct{})}}
+			s.running = true
+			s.workerPending = true
+			g.fenceOwnedPinsLocked([]ownedPin{s.pin})
+			guard.RetireWorker(reason)
+			if cleanup := guard.Unlock(); cleanup != nil {
+				g.afterUnlock = append(g.afterUnlock, cleanup)
+			}
+		}
+		g.unlockVisibility()
+		return TerminationPending, s.completion, nil
+	}
+	if s.running && !s.workerPending {
 		g.unlockVisibility()
 		return TerminationPending, s.completion, nil
 	}
 	guard := s.owner.LockQueue(g)
 	status, err := guard.ValidateQueue(s.identity)
 	if err != nil || status < QueueNeedsTerminalCommit || status > QueuePoisoned {
+		if s.workerPending {
+			s.workerPending = false
+			s.running = false
+			s.attempt.state.status = TerminationRefused
+			if err == nil {
+				err = ErrVisibilitySuperseded
+			}
+			s.attempt.state.err = err
+			close(s.attempt.state.done)
+		}
 		if cleanup := guard.Unlock(); cleanup != nil {
 			g.afterUnlock = append(g.afterUnlock, func() { _ = cleanup() })
 		}
@@ -430,7 +466,10 @@ func (q *QueuedAdmission) Terminate(reason QueueEnd) (TerminationStatus, *QueueC
 		}
 		return TerminationRefused, s.completion, err
 	}
-	s.attempt = &QueueTerminationAttempt{state: &queueTerminationAttemptState{done: make(chan struct{})}}
+	if !s.workerPending {
+		s.attempt = &QueueTerminationAttempt{state: &queueTerminationAttemptState{done: make(chan struct{})}}
+	}
+	s.workerPending = false
 	attempt := s.attempt.state
 	s.running = true
 	g.fenceOwnedPinsLocked([]ownedPin{s.pin})
@@ -466,13 +505,31 @@ func (q *QueuedAdmission) Terminate(reason QueueEnd) (TerminationStatus, *QueueC
 		g.unlockVisibility()
 		return result, s.completion, err
 	}
+	s.finalizing = true
+	s.running = true
+	s.completion.err = err
+	g.completeQueuedLocked(s)
+	g.unlockVisibility()
+	result, finalErr := s.completion.Result()
+	return result, s.completion, finalErr
+}
+
+// Physical cleanup alone is insufficient while an owned lookup still retains
+// either alias barrier. The barrier-drop sweep completes this same attempt.
+func (g *VisibilityGate) completeQueuedLocked(s *queuedAdmissionState) {
+	if !s.finalizing || s.finished {
+		return
+	}
+	if s.worker != nil {
+		if _, retained := g.lookupSeeds[s.worker.seed]; retained {
+			return
+		}
+	}
 	delete(g.queuedAdmissions, s.id)
 	g.dropOwnedPinLocked(s.pin)
 	s.finished = true
-	s.completion.err = err
+	s.running = false
 	close(s.completion.done)
-	attempt.status, attempt.err = TerminationComplete, err
-	close(attempt.done)
-	g.unlockVisibility()
-	return TerminationComplete, s.completion, err
+	s.attempt.state.status, s.attempt.state.err = TerminationComplete, s.completion.err
+	close(s.attempt.state.done)
 }

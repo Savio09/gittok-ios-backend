@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
@@ -47,17 +46,12 @@ func (e *Engine) affordableReviewBody(maxBytes int, maxMicros int64, outputCap i
 	return bestBytes, bestCost, nil
 }
 
-func (e *Engine) reserveRevisionPair(jobID string, usedCalls int, rewriteMicros, reviewMicros int64) (*reservedCall, *reservedCall, error) {
-	first, err := e.ledger.Reserve(jobID, "responses-v1-"+strconv.Itoa(usedCalls+1), rewriteMicros)
-	if err != nil || first.AlreadyReserved {
-		return nil, nil, providerReservationError(err)
+func (e *Engine) reserveRevisionPair(ctx context.Context, jobID string, plans [2]engineCallPlan) (*reservedCall, *reservedCall, error) {
+	receipts, err := e.reserveCalls(ctx, jobID, plans[:])
+	if err != nil {
+		return nil, nil, err
 	}
-	firstReceipt := e.freshCall(jobID, usedCalls+1, first)
-	second, err := e.ledger.Reserve(jobID, "responses-v1-"+strconv.Itoa(usedCalls+2), reviewMicros)
-	if err != nil || second.AlreadyReserved {
-		return nil, nil, accountingFailure(ErrProviderUnavailable, providerReservationError(err), e.releaseUnused(firstReceipt))
-	}
-	return firstReceipt, e.freshCall(jobID, usedCalls+2, second), nil
+	return receipts[0], receipts[1], nil
 }
 
 func (e *Engine) releaseUnused(receipts ...*reservedCall) error {
@@ -78,7 +72,7 @@ func (e *Engine) releaseUnused(receipts ...*reservedCall) error {
 		seen[state] = true
 		if !state.cleanupAttempted {
 			state.cleanupAttempted = true // Retire authority before uncertain I/O.
-			state.cleanupErr = e.ledger.Settle(state.reservation, 0)
+			state.cleanupErr = e.callDriver().ReleaseUnused(state.reservation)
 		}
 		if state.cleanupErr != nil {
 			failures = append(failures, state.cleanupErr)
@@ -218,7 +212,11 @@ func (e *Engine) revise(ctx context.Context, jobID string, bundle Bundle, origin
 	if err != nil {
 		return Draft{}, Review{}, err
 	}
-	first, second, err := e.reserveRevisionPair(jobID, budget.calls, prepared.maximum, futureCost)
+	plans := [2]engineCallPlan{
+		e.callPlan(budget.calls+1, "rewrite", len(prepared.body), prepared.request.MaxOutputTokens, prepared.maximum, sha256Digest(prepared.body)),
+		e.callPlan(budget.calls+2, "reviewer", futureBytes, reviewCap, futureCost, ""),
+	}
+	first, second, err := e.reserveRevisionPair(ctx, jobID, plans)
 	if err != nil {
 		return Draft{}, Review{}, err
 	}

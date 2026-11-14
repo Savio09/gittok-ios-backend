@@ -24,21 +24,26 @@ func (s *controlStore) replaceIntentRuntimeLocked(expected uint64, candidate con
 // Only typed intent, revocation, admission and queue transactions call this
 // file commit. Each owns its candidate construction/transition checks;
 // this common boundary preserves the entire audit/checkpoint and incarnation.
-func (s *controlStore) commitRuntimeSnapshotLocked(expected uint64, candidate controlSnapshot) (err error) {
+func (s *controlStore) commitRuntimeSnapshotLocked(expected uint64, candidate controlSnapshot) error {
+	oldAccounting, _ := json.Marshal(s.snapshot.Accounting)
+	newAccounting, _ := json.Marshal(candidate.Accounting)
+	if !bytes.Equal(oldAccounting, newAccounting) {
+		return errControlSnapshot
+	}
+	return s.persistRuntimeSnapshotLocked(expected, candidate)
+}
+
+// Concrete typed runtime writers validate their own permitted transitions before
+// entering this shared file commit. It never grants a candidate-building hook.
+func (s *controlStore) persistRuntimeSnapshotLocked(expected uint64, candidate controlSnapshot) (err error) {
 	if err = s.checkOwnerHandleLocked(controlOwner{s, s.ownerStartRevision}); err != nil {
 		return err
 	}
 	if expected != s.snapshot.Revision || expected == math.MaxUint64 {
 		return errControlStoreUnavailable
 	}
-	oldFixed, _ := json.Marshal(struct {
-		Migration  legacyAccountingAudit
-		Accounting *controlAccountingCheckpoint
-	}{s.snapshot.Migration, s.snapshot.Accounting})
-	newFixed, _ := json.Marshal(struct {
-		Migration  legacyAccountingAudit
-		Accounting *controlAccountingCheckpoint
-	}{candidate.Migration, candidate.Accounting})
+	oldFixed, _ := json.Marshal(s.snapshot.Migration)
+	newFixed, _ := json.Marshal(candidate.Migration)
 	if candidate.Version != s.snapshot.Version || candidate.StoreID != s.snapshot.StoreID || candidate.LedgerID != s.snapshot.LedgerID || candidate.ArtifactStoreID != s.snapshot.ArtifactStoreID || !bytes.Equal(oldFixed, newFixed) {
 		return errControlSnapshot
 	}

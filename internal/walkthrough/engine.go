@@ -106,10 +106,18 @@ func (e *Engine) Run(ctx context.Context, jobID string, inv *Investigation, stag
 	if err := ctx.Err(); err != nil {
 		return Accepted{}, err
 	}
-	bounded, cancel := context.WithCancel(inv.Context())
-	defer cancel()
-	stop := context.AfterFunc(ctx, cancel)
-	defer stop()
+	bounded := ctx
+	if e.driver == nil {
+		var cancel context.CancelFunc
+		bounded, cancel = context.WithCancel(inv.Context())
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+	} else if ctx != inv.Context() {
+		// The private worker owns the exact source/call context through actual
+		// return and publication; this run cannot replace or cancel that owner.
+		return Accepted{}, ErrProviderUnavailable
+	}
 	if stage == nil {
 		stage = func(string) {}
 	}
