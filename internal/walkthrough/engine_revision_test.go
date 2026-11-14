@@ -195,7 +195,7 @@ func TestRevisionReceiptsAuthorizeOnlyOnePhysicalCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.respondReserved(context.Background(), "single-use", &engineBudget{}, request, false, &reservedCall{jobID: "single-use", call: 1, reservation: duplicate}); err == nil || calls != 1 {
+	if _, err := engine.respondReserved(context.Background(), "single-use", &engineBudget{}, request, false, engine.freshCall("single-use", 1, duplicate)); err == nil || calls != 1 {
 		t.Fatal("persisted duplicate authorized a new physical call")
 	}
 }

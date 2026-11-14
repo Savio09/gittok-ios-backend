@@ -278,19 +278,23 @@ func (e *Engine) respondReserved(ctx context.Context, jobID string, budget *engi
 		if request.pairPhase {
 			remaining = e.allowance(budget, true)
 		}
-		if receipt.consumed || receipt.jobID != jobID || receipt.call != budget.calls+1 || receipt.reservation.AlreadyReserved || maximum > receipt.reservation.MaxCostMicros || receipt.reservation.MaxCostMicros > remaining.Micros {
+		state := e.callState(receipt)
+		if state == nil || state.consumed || state.cleanupAttempted || state.jobID != jobID || state.call != budget.calls+1 || maximum > state.reservation.MaxCostMicros || state.reservation.MaxCostMicros > remaining.Micros {
 			return zero, ErrProviderUnavailable
 		}
 		// The original fresh in-memory receipt is the authorization. This
 		// idempotent lookup only checks that its durable charge still exists;
 		// a persisted duplicate by itself can never authorize an HTTP call.
-		checked, checkErr := e.ledger.Reserve(jobID, "responses-v1-"+strconv.Itoa(receipt.call), receipt.reservation.MaxCostMicros)
-		if checkErr != nil || !checked.AlreadyReserved || checked.AlreadySettled {
+		checked, checkErr := e.ledger.Reserve(jobID, "responses-v1-"+strconv.Itoa(state.call), state.reservation.MaxCostMicros)
+		if checkErr != nil {
+			return zero, providerReservationError(checkErr)
+		}
+		if !checked.AlreadyReserved || checked.AlreadySettled {
 			return zero, ErrProviderUnavailable
 		}
-		reservation = receipt.reservation
+		reservation = state.reservation
 		maximum = reservation.MaxCostMicros
-		receipt.consumed = true
+		state.consumed = true
 	}
 	budget.calls++
 	budget.input += len(body)
@@ -316,18 +320,16 @@ func (e *Engine) respondReserved(ctx context.Context, jobID string, budget *engi
 	}
 	actual, costErr := modelCost(*u.Input, *u.Output, e.cfg)
 	if costErr != nil {
-		_ = e.ledger.Settle(reservation, math.MaxInt64)
-		return responseEnvelope{}, ErrProviderResponse
+		return responseEnvelope{}, accountingFailure(ErrProviderResponse, e.ledger.Settle(reservation, math.MaxInt64))
 	}
 	if actual > maximum {
-		_ = e.ledger.Settle(reservation, actual)
-		return responseEnvelope{}, ErrProviderResponse
+		return responseEnvelope{}, accountingFailure(ErrProviderResponse, e.ledger.Settle(reservation, actual))
 	}
 	if *u.Input > inputUpper || *u.Output > int64(request.MaxOutputTokens) {
 		return responseEnvelope{}, ErrProviderResponse
 	}
 	if err := e.ledger.Settle(reservation, actual); err != nil {
-		return responseEnvelope{}, ErrProviderUnavailable
+		return responseEnvelope{}, providerReservationError(err)
 	}
 	budget.spent -= maximum - actual
 	budget.output += int(*u.Output)
@@ -336,10 +338,7 @@ func (e *Engine) respondReserved(ctx context.Context, jobID string, budget *engi
 
 // Preserve a fixed, non-sensitive spending signal for operator diagnostics.
 func providerReservationError(err error) error {
-	if errors.Is(err, generation.ErrBudgetExceeded) {
-		return errors.Join(ErrProviderUnavailable, generation.ErrBudgetExceeded)
-	}
-	return ErrProviderUnavailable
+	return accountingFailure(ErrProviderUnavailable, err)
 }
 
 func modelCost(input, output int64, cfg EngineConfig) (int64, error) {
