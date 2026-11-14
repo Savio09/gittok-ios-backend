@@ -236,6 +236,10 @@ func (g *VisibilityGate) run(f *visibilityFlight) {
 		// verified identity, conservatively revoke old source even if this 404
 		// was transient; later public checks must not resurrect those receipts.
 		err = errors.Join(ErrVisibilityChanged, err)
+	} else if err == nil && (repo.ID <= 0 || !validOwnedSlug(RepositorySlug{Owner: repo.Owner, Name: repo.Name})) {
+		// Malformed metadata fences older permits but cannot establish a
+		// permanent visibility/identity change for the verified repository.
+		err = errors.New("githubclient: invalid repository visibility metadata")
 	} else if err == nil && (!repo.Public || repo.ID != f.identity.RepoID || repo.Owner != f.identity.Owner || repo.Name != f.identity.Name) {
 		err = ErrVisibilityChanged
 	}
