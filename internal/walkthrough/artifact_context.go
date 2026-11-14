@@ -9,6 +9,8 @@ import (
 // restoredArtifact preserves narrative acceptance and deterministic source
 // context separately. The context is not part of what Accepted attests.
 type restoredArtifact struct {
+	reusable       bool
+	expiresAt      time.Time
 	Accepted       Accepted
 	SourceSnapshot *analysis.SourceSnapshot
 }

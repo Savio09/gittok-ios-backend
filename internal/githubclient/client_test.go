@@ -33,6 +33,7 @@ func newRetryClient(t *testing.T, maxRetries int, h http.HandlerFunc) *Client {
 
 func TestGetRepoMapsFields(t *testing.T) {
 	const body = `{
+		"private": false,
 		"name": "orbit",
 		"full_name": "acme/orbit",
 		"owner": { "login": "acme" },
@@ -88,7 +89,7 @@ func TestGetRepoMapsFields(t *testing.T) {
 
 func TestGetRepoUnidentifiedLicenseIsEmpty(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"name":"x","full_name":"a/x","owner":{"login":"a"},"license":{"spdx_id":"NOASSERTION","name":"Other"}}`))
+		_, _ = w.Write([]byte(`{"private":false,"name":"x","full_name":"a/x","owner":{"login":"a"},"license":{"spdx_id":"NOASSERTION","name":"Other"}}`))
 	})
 	repo, err := c.GetRepo(context.Background(), "a", "x")
 	if err != nil {
@@ -138,7 +139,7 @@ func TestGetRepoAPIError(t *testing.T) {
 }
 
 // okRepoBody is a minimal valid repo response.
-const okRepoBody = `{"name":"x","full_name":"a/x","owner":{"login":"a"}}`
+const okRepoBody = `{"private":false,"name":"x","full_name":"a/x","owner":{"login":"a"}}`
 
 func Test5xxRetriesThenSucceeds(t *testing.T) {
 	var calls int32

@@ -224,7 +224,7 @@ func validateArtifactPayload(p artifactPayload, descriptor contentIdentityDescri
 		return restoredArtifact{}, errArtifact
 	}
 	accepted.capsule.acceptedAt = p.AcceptedAt
-	return restoredArtifact{Accepted: accepted, SourceSnapshot: sourceSnapshot}, nil
+	return restoredArtifact{Accepted: accepted, SourceSnapshot: sourceSnapshot, reusable: p.Reusable, expiresAt: p.ExpiresAt}, nil
 }
 
 func validArtifactID(id string) bool {

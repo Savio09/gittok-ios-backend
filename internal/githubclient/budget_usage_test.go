@@ -60,7 +60,7 @@ func TestRequestBudgetAttemptsIncludesRedirectsAcrossContexts(t *testing.T) {
 		if physical == 1 {
 			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"/redirect"}}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 		}
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":1}`)), Request: r}, nil
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":1,"private":false}`)), Request: r}, nil
 	})}))
 	first, second := b.Context(context.Background()), b.Context(context.Background())
 	if _, err := c.GetRepo(first, "o", "r"); err != nil || b.AttemptsUsed() != 2 {

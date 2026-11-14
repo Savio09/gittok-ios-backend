@@ -13,6 +13,7 @@ type admitProbeResult struct {
 	kind        githubclient.AdmissionKind
 }
 type probeAdmission struct {
+	ready       *readyReuseProof
 	seed        *probeAcquisitionSeed
 	descriptor  contentIdentityDescriptor
 	key         string
@@ -112,6 +113,22 @@ func (a *probeAcquisitionAdapter) admitSeed(seed *probeAcquisitionSeed) (answer 
 	s.unlockControl()
 	if err != nil {
 		return admitProbeResult{}, err
+	}
+	if ready, err := a.prepareReadyReuse(seed); err != nil {
+		return admitProbeResult{}, err
+	} else if ready {
+		permit, err := a.gate.CheckOwned(seed.owner, githubclient.VisibilityIdentity{RepoID: seed.repo.ID, Owner: seed.repo.Owner, Name: seed.repo.Name})
+		if err != nil {
+			return admitProbeResult{}, err
+		}
+		defer permit.Close()
+		if err := a.gate.AdmitReady(seed.owner, permit); err != nil {
+			return admitProbeResult{}, err
+		}
+		s.mu.Lock()
+		answer = seed.owner.run.admission.result
+		s.unlockControl()
+		return answer, nil
 	}
 	result, err := a.gate.AdmitOwned(seed.owner, nil)
 	if err != nil {

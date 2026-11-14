@@ -90,7 +90,11 @@ func TestPublicPreviewRejectsPrivateAndUnknownVisibility(t *testing.T) {
 			s := NewPublicService(githubclient.WithBaseURL(srv.URL))
 			rec := httptest.NewRecorder()
 			previewRouter(s).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/repos/o%2Fr/preview", nil))
-			if rec.Code != 404 || strings.Contains(rec.Body.String(), "SECRET") || calls != 1 {
+			wantStatus := http.StatusBadGateway // malformed metadata is not confirmed privacy
+			if visibility == `"private":true,` {
+				wantStatus = http.StatusNotFound
+			}
+			if rec.Code != wantStatus || strings.Contains(rec.Body.String(), "SECRET") || calls != 1 {
 				t.Fatalf("visibility leak: %d %s calls=%d", rec.Code, rec.Body.String(), calls)
 			}
 		})

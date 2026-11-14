@@ -285,11 +285,11 @@ func (g *VisibilityGate) finishLookup(op *ownedLookup, repo Repo, resultErr erro
 	concrete := errors.Is(resultErr, ErrCredentialPolicy) || len(ids) > 0 && errors.Is(resultErr, ErrNotFound)
 	canonical := RepositorySlug{repo.Owner, repo.Name}
 	if resultErr == nil {
-		if !repo.Public {
+		if repo.ID <= 0 || !validOwnedSlug(canonical) || repo.DefaultBranch == "" {
+			resultErr = ErrVisibilityChanged
+		} else if !repo.Public {
 			resultErr = ErrVisibilityChanged
 			concrete = true
-		} else if repo.ID <= 0 || !validOwnedSlug(canonical) || repo.DefaultBranch == "" {
-			resultErr = ErrVisibilityChanged
 		} else if validationErr := guard.ValidateResult(op.slug, repo); validationErr != nil {
 			resultErr = validationErr
 			concrete = errors.Is(validationErr, ErrVisibilityChanged)
