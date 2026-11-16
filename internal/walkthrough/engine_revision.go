@@ -171,6 +171,11 @@ func (e *Engine) review(ctx context.Context, jobID string, inv *Investigation, b
 	if err != nil {
 		return Accepted{}, ErrStoryRejected
 	}
+	if e.presentation != nil {
+		if err := e.presentation.final(accepted, frame); err != nil {
+			return Accepted{}, err
+		}
+	}
 	return accepted, nil
 }
 

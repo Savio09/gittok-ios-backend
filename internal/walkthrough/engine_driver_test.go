@@ -68,7 +68,7 @@ func TestOwnedEngineDispatchFailureIsAccountedByBoundDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &observedEngineCalls{directEngineCalls: directEngineCalls{ledger}}
-	_, err = engine.runOwned(inv.Context(), "owned-driver", inv, nil, driver, strings.Repeat("a", 64))
+	_, err = engine.runOwned(inv.Context(), "owned-driver", inv, nil, driver, ownedPresentationTest(t, engine, inv))
 	if err == nil || calls != 1 {
 		t.Fatalf("expected one unknown provider attempt: %d %v", calls, err)
 	}
@@ -77,7 +77,7 @@ func TestOwnedEngineDispatchFailureIsAccountedByBoundDriver(t *testing.T) {
 	}
 	plan := driver.plans[0][0]
 	prepared := driver.prepared[0]
-	if plan.PolicySHA256 != strings.Repeat("a", 64) || plan.Role != "writer" || plan.PreparedSHA256 != prepared.SHA256 || plan.MaxInputBytes != prepared.InputBytes || plan.MaxOutputTokens != prepared.OutputTokens {
+	if plan.PolicySHA256 != ownedPresentationTest(t, engine, inv).descriptor.GenerationSHA256 || plan.Role != "writer" || plan.PreparedSHA256 != prepared.SHA256 || plan.MaxInputBytes != prepared.InputBytes || plan.MaxOutputTokens != prepared.OutputTokens {
 		t.Fatal("exact prepared plan lost")
 	}
 }
@@ -117,7 +117,7 @@ func TestOwnedEngineRevisionPlansBothCallsAndLateBindsReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &observedEngineCalls{directEngineCalls: directEngineCalls{ledger}}
-	accepted, err := engine.runOwned(inv.Context(), "owned-pair", inv, nil, driver, strings.Repeat("b", 64))
+	accepted, err := engine.runOwned(inv.Context(), "owned-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv))
 	if err != nil || accepted.ID() == "" || calls != 4 {
 		t.Fatalf("owned revision failed: calls%d %v", calls, err)
 	}
@@ -165,7 +165,7 @@ func TestOwnedEngineAuthorizationUncertaintyNeverRefundsRewrite(t *testing.T) {
 		}
 		return nil
 	}
-	accepted, err := engine.runOwned(inv.Context(), "uncertain-pair", inv, nil, driver, strings.Repeat("c", 64))
+	accepted, err := engine.runOwned(inv.Context(), "uncertain-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv))
 	if !errors.Is(err, lost) || accepted.ID() != "" || calls != 2 {
 		t.Fatalf("uncertain authorization dispatched: %d %v", calls, err)
 	}

@@ -90,8 +90,10 @@ func TestReceiptReadWorkerArtifactAndPartialUseOriginalSourceFrame(t *testing.T)
 				t.Fatal(err)
 			}
 			a := restored.Accepted
-			b := a.capsule.inputs.Bundle
-			p := storyPreview(b.provenance.Repo, a, b.CapturedAt)
+			p, disposition := composePreview(a, restored.SourceSnapshot)
+			if disposition != compositionLimitedStorySource {
+				t.Fatal("missing story scope")
+			}
 			expected := Job{ID: intent.ID, State: "ready", Preview: &p, RetryUntil: intent.RetryUntil.UTC().Truncate(time.Millisecond).Format("2006-01-02T15:04:05.000Z"), GitHubID: e.Identity.RepoID}
 			want, err := encodeReceiptResponse(expected)
 			if err != nil {
@@ -114,8 +116,8 @@ func TestReceiptReadWorkerArtifactAndPartialUseOriginalSourceFrame(t *testing.T)
 			if source.calls.Load() != before+1 {
 				t.Fatal("ready read must make exactly one fresh visibility poll")
 			}
-			if bytes.Contains(response.body, []byte(`"source_context"`)) || bytes.Contains(response.body, []byte(`"reason_code"`)) || bytes.Contains(response.body, []byte(`"unavailability_kind"`)) {
-				t.Fatal("invented context or ready failure metadata")
+			if !bytes.Contains(response.body, []byte(`"source_context"`)) || bytes.Contains(response.body, []byte(`"reason_code"`)) || bytes.Contains(response.body, []byte(`"unavailability_kind"`)) {
+				t.Fatal("missing context or ready failure metadata")
 			}
 		})
 	}

@@ -70,12 +70,13 @@ func (d directEngineCalls) ReleaseUnused(res generation.Reservation) error {
 	return d.ledger.Settle(res, 0)
 }
 
-func (e *Engine) runOwned(ctx context.Context, job string, inv *Investigation, stage func(string), driver engineCallDriver, policySHA256 string) (Accepted, error) {
-	if e == nil || e.driver != nil || driver == nil || !validSHA256Digest(policySHA256) {
+func (e *Engine) runOwned(ctx context.Context, job string, inv *Investigation, stage func(string), driver engineCallDriver, presentation ownedPresentation) (Accepted, error) {
+	if e == nil || e.driver != nil || driver == nil || inv == nil || presentation.validate(inv.Snapshot().Identity) != nil {
 		return Accepted{}, ErrProviderUnavailable
 	}
 	owned := *e
-	owned.driver, owned.callPolicySHA256 = driver, policySHA256
+	owned.driver, owned.callPolicySHA256 = driver, presentation.descriptor.GenerationSHA256
+	owned.presentation = &presentation
 	return owned.Run(ctx, job, inv, stage)
 }
 

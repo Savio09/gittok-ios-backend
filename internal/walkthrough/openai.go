@@ -49,6 +49,7 @@ type EngineConfig struct {
 }
 
 type Engine struct {
+	presentation     *ownedPresentation
 	cfg              EngineConfig
 	ledger           *generation.Ledger
 	client           *http.Client

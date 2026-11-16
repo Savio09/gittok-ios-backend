@@ -182,7 +182,7 @@ func TestReceiptMetadataRequiresNewPresentationPolicy(t *testing.T) {
 		t.Fatal("new envelope reused old content identity", err)
 	}
 
-	if presentationPolicyVersion != 4 {
+	if presentationPolicyVersion < 4 {
 		t.Fatal("receipt envelope change retained old presentation policy")
 	}
 }

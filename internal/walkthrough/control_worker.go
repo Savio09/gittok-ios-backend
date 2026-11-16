@@ -6,18 +6,23 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 )
 
 type offlineWorkerConfig struct {
+	// Configure UseCache/UseLimits before sharing; runtime reconfiguration is unsupported.
+	Source    *analysis.Service
 	Admission offlineAdmissionConfig
 	Workers   int
 }
 type offlineWorkerPool struct {
-	engine *Engine
-	client PublicGitHub
-	count  int
-	done   chan struct{}
+	source             *analysis.Service
+	sourcePolicySHA256 string
+	engine             *Engine
+	client             PublicGitHub
+	count              int
+	done               chan struct{}
 }
 
 // Explicit inactive constructor. The admission-only owner still never dispatches.
@@ -37,7 +42,7 @@ func openOfflineWorkerOwner(ctx context.Context, cfg offlineWorkerConfig, client
 		_ = o.Close(context.Background())
 		return nil, err
 	}
-	o.workers = &offlineWorkerPool{engine: engine, client: client, count: cfg.Workers, done: make(chan struct{})}
+	o.workers = &offlineWorkerPool{source: cfg.Source, sourcePolicySHA256: cfg.Admission.SourcePolicySHA256, engine: engine, client: client, count: cfg.Workers, done: make(chan struct{})}
 	go o.scheduleWorkers()
 	return o, nil
 }
@@ -80,6 +85,7 @@ func (o *offlineAdmissionOwner) scheduleWorkers() {
 }
 
 type executionWorker struct {
+	presentation      ownedPresentation
 	queue             *queuedExecution
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -127,10 +133,25 @@ func (q *queuedExecution) executeWorker() {
 		w.calls = &workerEngineCalls{worker: w}
 		s.unlockControl()
 		w.investigation = newWorkerInvestigation(w)
-		var accepted Accepted
-		accepted, err = r.offline.workers.engine.runOwned(w.ctx, q.id, w.investigation, nil, w.calls, q.descriptor.GenerationSHA256)
+		w.presentation.descriptor = q.descriptor
+		pool := r.offline.workers
+		if pool.source != nil && w.ctx.Err() == nil {
+			id := q.identity
+			if snapshot, ok := pool.source.CachedSource(id.RepoID, id.Owner, id.Name, id.Commit, pool.sourcePolicySHA256); ok {
+				w.presentation.source = &snapshot
+			}
+		}
+		w.presentation.selectedAt = time.Now().UTC()
+		err = w.ctx.Err()
 		if err == nil {
-			err = w.publish(accepted)
+			err = w.presentation.validate(q.identity)
+		}
+		if err == nil {
+			var accepted Accepted
+			accepted, err = pool.engine.runOwned(w.ctx, q.id, w.investigation, nil, w.calls, w.presentation)
+			if err == nil {
+				err = w.publish(accepted)
+			}
 		}
 	}
 	cancel()

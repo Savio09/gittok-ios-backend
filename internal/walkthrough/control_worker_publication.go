@@ -27,7 +27,7 @@ func (w *executionWorker) publish(accepted Accepted) error {
 	deadline := now.Add(10 * time.Second)
 	ctx, cancel := context.WithDeadline(r.ctx, deadline)
 	defer cancel()
-	p := &workerPublication{ctx: ctx, cancel: cancel, options: artifactOptions{Publication: artifactPublication{ArtifactID: q.reservation.artifactID, ExecutionID: q.id, Generation: q.generation, Deadline: deadline.UTC()}, Descriptor: q.descriptor, ExpiresAt: accepted.capsule.acceptedAt.Add(maxArtifactTTL).UTC(), Reusable: w.investigation.Outcome().Cacheable() && w.investigation.Snapshot().Complete}}
+	p := &workerPublication{ctx: ctx, cancel: cancel, options: artifactOptions{SourceSnapshot: w.presentation.source, Publication: artifactPublication{ArtifactID: q.reservation.artifactID, ExecutionID: q.id, Generation: q.generation, Deadline: deadline.UTC()}, Descriptor: q.descriptor, ExpiresAt: accepted.capsule.acceptedAt.Add(maxArtifactTTL).UTC(), Reusable: w.investigation.Outcome().Cacheable() && w.investigation.Snapshot().Complete}}
 	r.owner.store.mu.Lock()
 	w.publication = p
 	r.owner.store.unlockControl()

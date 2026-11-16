@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
@@ -125,6 +126,14 @@ func (e *Engine) Run(ctx context.Context, jobID string, inv *Investigation, stag
 		return Accepted{}, ErrSourceUnavailable
 	}
 	bundle := inv.Snapshot()
+	if e.presentation != nil {
+		if err := e.presentation.validate(bundle.Identity); err != nil {
+			return Accepted{}, err
+		}
+		if _, err := proveArtifactCapacity(bundle, e.presentation.descriptor, e.presentation.source); err != nil {
+			return Accepted{}, err
+		}
+	}
 	if len(bundle.Files) > 0 {
 		if _, err := validateBundle(bundle); err != nil {
 			return Accepted{}, ErrSourceUnavailable
@@ -190,8 +199,14 @@ func (e *Engine) Run(ctx context.Context, jobID string, inv *Investigation, stag
 				return Accepted{}, ErrStoryRejected
 			}
 			// Retained repository metadata and capture time do not change at
-			// Verify. Freeze this owned legacy frame for both candidate gates.
+			// Verify. Freeze the selected public frame for both candidate gates.
 			frame := legacyPreviewFrame(inv.Repo(), bundle.CapturedAt)
+			if e.presentation != nil {
+				frame, _, err = projectPreviewFrame(bundle, e.presentation.source, time.Now().UTC())
+				if err != nil {
+					return Accepted{}, err
+				}
+			}
 			if err := measureLegacyCandidate(frame, sections); err != nil {
 				return Accepted{}, ErrStoryRejected
 			}
@@ -405,6 +420,6 @@ const legacyReadyIDSizeWitness = "00000000000000000000000000000000"
 
 func measureLegacyCandidate(frame apimodel.RepoPreview, sections []apimodel.Section) error {
 	projected := attachNarrative(frame, sections)
-	_, err := measureReadyJob(Job{ID: legacyReadyIDSizeWitness, State: "ready", Preview: &projected, RetryUntil: "9999-12-31T23:59:59.999Z", GitHubID: 9223372036854775807})
+	_, err := encodeReceiptResponse(Job{ID: legacyReadyIDSizeWitness, State: "ready", Preview: &projected, RetryUntil: "9999-12-31T23:59:59.999Z", GitHubID: 9223372036854775807})
 	return err
 }

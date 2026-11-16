@@ -64,8 +64,14 @@ func (o *offlineAdmissionOwner) readReceipt(ctx context.Context, id string) (dur
 	if accepted.capsule == nil || accepted.capsule.inputs.Bundle.provenance == nil {
 		return o.receiptWithoutSource(ctx, id, "artifact_unavailable", "terminal")
 	}
-	bundle := accepted.capsule.inputs.Bundle
-	p := storyPreview(bundle.provenance.Repo, accepted, bundle.CapturedAt)
+	p, disposition := composePreview(accepted, restored.SourceSnapshot)
+	expected := compositionLimitedStorySource
+	if restored.SourceSnapshot != nil {
+		expected = compositionMatchedSource
+	}
+	if disposition != expected {
+		return o.receiptWithoutSource(ctx, id, "artifact_unavailable", "terminal")
+	}
 	job.Preview = &p
 	encoded, err := encodeDurableReceipt(job)
 	if err != nil {
