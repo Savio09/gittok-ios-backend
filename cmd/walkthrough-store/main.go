@@ -27,6 +27,11 @@ Operations:
   migrate-legacy: -control -artifact-id -backup-directory -failure-cooldown
     Control IS the legacy journal; migration replaces it IN PLACE.
   reconcile-control: -control -artifact-id (MUTATING offline reconciliation)
+  reclaim-artifacts: -control -artifact-id -declare-history-complete
+    Assert current authoritative complete history, no known omitted/newer history,
+    and stopped writers. Durably detach expired artifacts and delete their bytes.
+    Other unreferenced bytes must be modified at least 24 hours ago.
+    Unknown paid outcomes remain unchanged.
 No duplicate, irrelevant, or positional arguments. No automatic reset/recovery.
 -declare-new asserts first use; missing history is never evidence of first use.
 Successful storage setup does not authorize generation. Initial reconciliation
@@ -50,7 +55,7 @@ func run(args []string, out, stderr io.Writer) int {
 	if err != nil {
 		status = "refused"
 		code = 1
-		fmt.Fprintln(stderr, "Store operation refused; preserve all files and check explicit configuration, ownership and prior history. A reported backup on failure may be partial.")
+		fmt.Fprintln(stderr, "Store operation refused; preserve all files and check explicit configuration, ownership and prior history. Cleanup and a reported backup on failure may be partial.")
 	}
 	// JSON escapes operator paths; underlying errors/contents are never printed.
 	response := struct {
@@ -105,6 +110,14 @@ func parseOptions(args []string) (walkthrough.StoreAdminOptions, error) {
 		o.DeclareNew, err = strconv.ParseBool(v)
 		return
 	})
+	fs.BoolFunc("declare-history-complete", "", func(v string) (err error) {
+		if seen["declare-history-complete"] {
+			return bad
+		}
+		seen["declare-history-complete"] = true
+		o.DeclareHistoryComplete, err = strconv.ParseBool(v)
+		return
+	})
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -131,6 +144,13 @@ func parseOptions(args []string) (walkthrough.StoreAdminOptions, error) {
 		allowed["artifact-id"] = true
 		allowed["backup-directory"] = true
 		allowed["failure-cooldown"] = true
+	case walkthrough.StoreAdminReclaimArtifacts:
+		if !o.DeclareHistoryComplete {
+			return o, bad
+		}
+		allowed["declare-history-complete"] = true
+		allowed["control"] = true
+		allowed["artifact-id"] = true
 	case walkthrough.StoreAdminReconcileControl:
 		allowed["control"] = true
 		allowed["artifact-id"] = true

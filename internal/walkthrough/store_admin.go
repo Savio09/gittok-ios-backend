@@ -20,6 +20,7 @@ const (
 	StoreAdminInitControl      StoreAdminOperation = "init-control"
 	StoreAdminMigrateLegacy    StoreAdminOperation = "migrate-legacy"
 	StoreAdminReconcileControl StoreAdminOperation = "reconcile-control"
+	StoreAdminReclaimArtifacts StoreAdminOperation = "reclaim-artifacts"
 )
 
 var ErrStoreAdminOptions = errors.New("invalid offline store administration options")
@@ -32,9 +33,11 @@ type StoreAdminOptions struct {
 	MaxWindowMicros                                int64
 	MaxReservations                                int
 	// DeclareNew asserts first use, never recovery of missing history.
-	DeclareNew      bool
-	BackupDirectory string
-	FailureCooldown time.Duration
+	DeclareNew bool
+	// DeclareHistoryComplete asserts current authoritative complete history and stopped writers.
+	DeclareHistoryComplete bool
+	BackupDirectory        string
+	FailureCooldown        time.Duration
 }
 type StoreAdminBackupDisposition string
 
@@ -43,7 +46,18 @@ const (
 	StoreAdminBackupVerified    StoreAdminBackupDisposition = "verified"
 )
 
+// StoreAdminReclamation counts acknowledged work; errors may follow partial cleanup.
+// DeletedBytes sums file lengths, not allocated disk blocks. RetainedFiles is
+// absent until the final verified inventory succeeds.
+type StoreAdminReclamation struct {
+	DetachedExecutions int   `json:"detached_executions"`
+	DeletedFiles       int   `json:"deleted_files"`
+	DeletedBytes       int64 `json:"deleted_bytes"`
+	RetainedFiles      *int  `json:"retained_files,omitempty"`
+}
+
 type StoreAdminResult struct {
+	Reclamation       *StoreAdminReclamation      `json:"reclamation,omitempty"`
 	LedgerID          string                      `json:"ledger_id,omitempty"`
 	ArtifactID        string                      `json:"artifact_id,omitempty"`
 	ControlID         string                      `json:"control_id,omitempty"`
@@ -61,6 +75,7 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 	if err != nil {
 		return result, err
 	}
+	now := time.Now().UTC()
 	defer func() {
 		if err != nil {
 			err = errors.Join(ErrStoreAdminRefused, err)
@@ -111,13 +126,20 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 				result.BackupDisposition = StoreAdminBackupVerified
 			}
 		}
-	case StoreAdminReconcileControl:
-		control, err = openReconciledControlStore(o.ControlPath, ledger, artifacts, time.Now().UTC())
+	case StoreAdminReconcileControl, StoreAdminReclaimArtifacts:
+		control, err = openReconciledControlStore(o.ControlPath, ledger, artifacts, now)
 	}
 	if err != nil {
 		return result, err
 	}
 	defer func() { err = errors.Join(err, control.Close()) }()
+	if o.Operation == StoreAdminReclaimArtifacts {
+		reclaimed, reclaimErr := control.reclaimArtifacts(now)
+		result.Reclamation = &reclaimed
+		if reclaimErr != nil {
+			return result, reclaimErr
+		}
+	}
 	snapshot, err := control.Snapshot()
 	if err != nil {
 		return result, err
@@ -147,12 +169,15 @@ func validateStoreAdminOptions(o StoreAdminOptions) (StoreAdminOptions, error) {
 		if !o.DeclareNew {
 			return bad()
 		}
-	case StoreAdminMigrateLegacy, StoreAdminReconcileControl:
+	case StoreAdminMigrateLegacy, StoreAdminReconcileControl, StoreAdminReclaimArtifacts:
 		controlOp = true
 		if o.DeclareNew {
 			return bad()
 		}
 	default:
+		return bad()
+	}
+	if o.DeclareHistoryComplete != (o.Operation == StoreAdminReclaimArtifacts) {
 		return bad()
 	}
 	if !validArtifactID(o.ExpectedLedgerID) || o.WindowID == "" || len(o.WindowID) > 128 || o.MaxWindowMicros <= 0 || o.MaxReservations < 1 || o.MaxReservations > 4096 {
