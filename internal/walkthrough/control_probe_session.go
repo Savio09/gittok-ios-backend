@@ -123,7 +123,7 @@ func (r *intentRuntime) intentLocked(id string) *controlIntent {
 	return nil
 }
 func validProbeEnd(end probeEnd) bool {
-	return end >= probeCallerCancelled && end <= probeBudgetExhausted
+	return end >= probeCallerCancelled && end <= probeTargetIdentityChanged
 }
 func (r *intentRuntime) endProbe(h probeHandle, end probeEnd) (intentObservation, error) {
 	s := r.owner.store
@@ -192,6 +192,8 @@ func (r *intentRuntime) terminalProbeAtLocked(i *controlIntent, end probeEnd, no
 		i.Reason = "identity_withheld"
 	case probeBudgetExhausted:
 		i.Reason = "budget_exhausted"
+	case probeTargetIdentityChanged:
+		i.Reason = "target_identity_changed"
 	}
 	if i.State == "failed" {
 		i.CooldownUntil = now.Add(r.policy.limits.FailureCooldown)

@@ -276,7 +276,7 @@ func (h *probeAdmissionGuard) ValidateAdmission() error {
 		r.owner.store.poisonLocked()
 		return errControlAccountingUnreconciled
 	}
-	return nil
+	return r.validateSuccessorAdmissionLocked(r.intentLocked(h.owner.run.session.id), h.plan.inventory, h.plan.descriptor.Identity.RepoID)
 }
 func (h *probeAdmissionGuard) ExistingQueue() (*githubclient.QueuedAdmission, error) {
 	r := h.owner.adapter.runtime

@@ -73,30 +73,32 @@ type controlAdmissionAudit struct {
 }
 
 type controlIntent struct {
-	ID                 string                     `json:"id"`
-	Principal          string                     `json:"principal"`
-	KeyDigest          string                     `json:"key_digest,omitempty"`
-	RequestHashVersion int                        `json:"request_hash_version,omitempty"`
-	RequestHash        string                     `json:"request_hash,omitempty"`
-	RequestedOwner     string                     `json:"requested_owner"`
-	RequestedName      string                     `json:"requested_name"`
-	Created            time.Time                  `json:"created"`
-	Updated            time.Time                  `json:"updated"`
-	RetryUntil         time.Time                  `json:"retry_until"`
-	Admitted           time.Time                  `json:"admitted"`
-	Terminal           time.Time                  `json:"terminal"`
-	CooldownUntil      time.Time                  `json:"cooldown_until"`
-	State              string                     `json:"state"`
-	Interest           string                     `json:"interest"`
-	Reason             string                     `json:"reason"`
-	Identity           *Identity                  `json:"identity,omitempty"`
-	Descriptor         *contentIdentityDescriptor `json:"descriptor,omitempty"`
-	ContentKey         string                     `json:"content_key,omitempty"`
-	ExecutionID        string                     `json:"execution_id,omitempty"`
-	ArtifactID         string                     `json:"artifact_id,omitempty"`
-	LegacyVersion      int                        `json:"legacy_version,omitempty"`
-	AdmissionAudit     *controlAdmissionAudit     `json:"admission_audit,omitempty"`
-	GrowthCeiling      int                        `json:"growth_ceiling"`
+	ID                   string                     `json:"id"`
+	Principal            string                     `json:"principal"`
+	KeyDigest            string                     `json:"key_digest,omitempty"`
+	RequestHashVersion   int                        `json:"request_hash_version,omitempty"`
+	PredecessorReceiptID string                     `json:"predecessor_receipt_id,omitempty"`
+	ExpectedGitHubID     int64                      `json:"expected_github_id,omitempty"`
+	RequestHash          string                     `json:"request_hash,omitempty"`
+	RequestedOwner       string                     `json:"requested_owner"`
+	RequestedName        string                     `json:"requested_name"`
+	Created              time.Time                  `json:"created"`
+	Updated              time.Time                  `json:"updated"`
+	RetryUntil           time.Time                  `json:"retry_until"`
+	Admitted             time.Time                  `json:"admitted"`
+	Terminal             time.Time                  `json:"terminal"`
+	CooldownUntil        time.Time                  `json:"cooldown_until"`
+	State                string                     `json:"state"`
+	Interest             string                     `json:"interest"`
+	Reason               string                     `json:"reason"`
+	Identity             *Identity                  `json:"identity,omitempty"`
+	Descriptor           *contentIdentityDescriptor `json:"descriptor,omitempty"`
+	ContentKey           string                     `json:"content_key,omitempty"`
+	ExecutionID          string                     `json:"execution_id,omitempty"`
+	ArtifactID           string                     `json:"artifact_id,omitempty"`
+	LegacyVersion        int                        `json:"legacy_version,omitempty"`
+	AdmissionAudit       *controlAdmissionAudit     `json:"admission_audit,omitempty"`
+	GrowthCeiling        int                        `json:"growth_ceiling"`
 }
 type controlExecution struct {
 	ID                  string                    `json:"id"`
@@ -179,7 +181,7 @@ func validateControlCall(c controlCall) error {
 }
 func controlReason(reason string) bool {
 	switch reason {
-	case "", "interrupted", "legacy_artifact_missing", "source_unavailable", "identity_withheld", "generation_failed", "provider_outcome_unknown", "queue_expired", "artifact_expired", "receipt_expired", "artifact_unavailable", "cancelled", "budget_exhausted", "storage_capacity_exhausted":
+	case "", "target_identity_changed", "interrupted", "legacy_artifact_missing", "source_unavailable", "identity_withheld", "generation_failed", "provider_outcome_unknown", "queue_expired", "artifact_expired", "receipt_expired", "artifact_unavailable", "cancelled", "budget_exhausted", "storage_capacity_exhausted":
 		return true
 	}
 	return false
@@ -223,18 +225,18 @@ func validateControlIntent(i controlIntent) error {
 			return errControlSnapshot
 		}
 	}
-	if i.Identity != nil && !validControlIdentity(*i.Identity) {
+	if i.Identity != nil && (!validControlIdentity(*i.Identity) || i.RequestHashVersion == 2 && i.Identity.RepoID != i.ExpectedGitHubID) {
 		return errControlSnapshot
 	}
 	if i.LegacyVersion != 0 {
 		// Legacy identity and completion remain intact. No invented caller key,
 		// policy descriptor, admission or execution links are allowed.
-		if (i.LegacyVersion != 1 && i.LegacyVersion != 2) || i.Identity == nil || i.KeyDigest != "" || i.RequestHash != "" || i.RequestHashVersion != 0 || i.Descriptor != nil || i.ContentKey != "" || i.ExecutionID != "" || i.ArtifactID != "" || !i.Admitted.IsZero() || !i.RetryUntil.IsZero() || i.State == "probe" || activeExecutionState(executionState(i.State)) || i.State == "ready" {
+		if (i.LegacyVersion != 1 && i.LegacyVersion != 2) || i.Identity == nil || i.KeyDigest != "" || i.RequestHash != "" || i.RequestHashVersion != 0 || i.PredecessorReceiptID != "" || i.ExpectedGitHubID != 0 || i.Descriptor != nil || i.ContentKey != "" || i.ExecutionID != "" || i.ArtifactID != "" || !i.Admitted.IsZero() || !i.RetryUntil.IsZero() || i.State == "probe" || activeExecutionState(executionState(i.State)) || i.State == "ready" {
 			return errControlSnapshot
 		}
 	} else {
-		hash, err := intentRequestFingerprint(i.RequestedOwner, i.RequestedName)
-		if i.Principal == "" || !validSHA256Digest(i.KeyDigest) || i.RequestHashVersion != 1 || err != nil || hash != i.RequestHash || i.RetryUntil.Before(i.Created) || i.RetryUntil.Sub(i.Created) > 7*24*time.Hour {
+		hash, err := i.request().fingerprint(i.RequestedOwner, i.RequestedName)
+		if i.Principal == "" || !validSHA256Digest(i.KeyDigest) || err != nil || hash != i.RequestHash || i.RetryUntil.Before(i.Created) || i.RetryUntil.Sub(i.Created) > 7*24*time.Hour {
 			return errControlSnapshot
 		}
 		if i.ExecutionID == "" {
@@ -504,7 +506,7 @@ func validateControlSnapshot(s controlSnapshot) error {
 			}
 		}
 	}
-	return nil
+	return validateSuccessorLinks(s.Intents)
 }
 
 // cloneControlSnapshot copies all nested references; callers receive no alias

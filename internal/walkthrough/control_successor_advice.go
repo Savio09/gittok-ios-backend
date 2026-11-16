@@ -139,10 +139,7 @@ func (o *offlineAdmissionOwner) observeSuccessorDisposition(ctx context.Context,
 	if i == nil || i.Principal != principal.ID {
 		return successorAdvice{}, nil, ErrJobUnavailable
 	}
-	reason := successorDisposition(s.snapshot, *i, inventory, s.accountingBarriers)
-	if reason == "eligible" && o.runtime.successorRetiringLocked(*i) {
-		reason = "prior_draining"
-	}
+	reason := o.runtime.successorEligibilityLocked(*i, inventory, "")
 	if reason == "eligible" {
 		reason = o.runtime.successorPolicyLocked(*i, target)
 	}

@@ -89,6 +89,7 @@ const (
 	probeSourceUnavailable
 	probeIdentityWithheld
 	probeBudgetExhausted
+	probeTargetIdentityChanged
 )
 
 func (s *controlStore) newIntentRuntime(parent context.Context, limits AdmissionLimits, maxJobs int) (*intentRuntime, error) {
@@ -180,26 +181,40 @@ func (r *intentRuntime) BeginIntent(caller context.Context, key, owner, name str
 	if err := caller.Err(); err != nil {
 		return beginIntentResult{}, err
 	}
-	for _, i := range s.snapshot.Intents {
-		if i.Principal == principal.ID && i.KeyDigest == digest {
-			if i.RequestHashVersion != 1 || i.RequestHash != hash {
-				return beginIntentResult{}, errIntentConflict
+	request := intentRequest{Version: 1}
+	if result, found, err := r.replayIntentLocked(principal.ID, digest, request, hash); found {
+		return result, err
+	}
+	return r.insertIntentLocked(caller, principal.ID, digest, owner, name, request, hash)
+}
+func (r *intentRuntime) replayIntentLocked(principal, digest string, request intentRequest, hash string) (beginIntentResult, bool, error) {
+	for _, i := range r.owner.store.snapshot.Intents {
+		if i.Principal == principal && i.KeyDigest == digest {
+			if i.request() != request || i.RequestHash != hash {
+				return beginIntentResult{}, true, errIntentConflict
 			}
-			return beginIntentResult{observation: observeIntent(i)}, nil
+			return beginIntentResult{observation: observeIntent(i)}, true, nil
 		}
 	}
+	return beginIntentResult{}, false, nil
+}
+
+// Caller holds control and has completed the appropriate v1/v2 authority checks.
+// The shared tail owns one admission start, durable write and physical session.
+func (r *intentRuntime) insertIntentLocked(caller context.Context, principal, digest, owner, name string, request intentRequest, hash string) (beginIntentResult, error) {
+	s := r.owner.store
 	target := admissionTarget(owner, name)
 	global, err := r.admissionOccupancyLocked(target)
 	if err != nil {
 		return beginIntentResult{}, err
 	}
-	if err := r.policy.acquire(principal.ID, target, r.activeCallerLocked(principal.ID), global, r.maxJobs); err != nil {
+	if err := r.policy.acquire(principal, target, r.activeCallerLocked(principal), global, r.maxJobs); err != nil {
 		return beginIntentResult{}, err
 	}
 	held := true
 	defer func() {
 		if held {
-			r.policy.release(principal.ID, target, false, false)
+			r.policy.release(principal, target, false, false)
 		}
 	}()
 	// The monotonic probe phase includes durable insertion and cannot be reset
@@ -215,6 +230,12 @@ func (r *intentRuntime) BeginIntent(caller context.Context, key, owner, name str
 		return beginIntentResult{}, errControlCapacity
 	}
 	now := r.now().UTC()
+	if request.Version == 2 {
+		parent := r.intentLocked(request.PredecessorReceiptID)
+		if parent == nil || now.Before(parent.Updated) {
+			return beginIntentResult{}, errIntentRequest
+		}
+	}
 	until := now.Add(7 * 24 * time.Hour)
 	if now.IsZero() || !validControlTime(now) || !validControlTime(until) || !until.After(now) {
 		return beginIntentResult{}, errIntentRequest
@@ -223,7 +244,7 @@ func (r *intentRuntime) BeginIntent(caller context.Context, key, owner, name str
 	if err != nil {
 		return beginIntentResult{}, err
 	}
-	i := controlIntent{ID: id, Principal: principal.ID, KeyDigest: digest, RequestHashVersion: 1, RequestHash: hash, RequestedOwner: strings.ToLower(owner), RequestedName: strings.ToLower(name), Created: now, Updated: now, RetryUntil: until, State: "probe", Interest: "attached", GrowthCeiling: maxControlIntentBytes}
+	i := controlIntent{ID: id, Principal: principal, KeyDigest: digest, RequestHashVersion: request.Version, RequestHash: hash, PredecessorReceiptID: request.PredecessorReceiptID, ExpectedGitHubID: request.ExpectedGitHubID, RequestedOwner: strings.ToLower(owner), RequestedName: strings.ToLower(name), Created: now, Updated: now, RetryUntil: until, State: "probe", Interest: "attached", GrowthCeiling: maxControlIntentBytes}
 	candidate := cloneControlSnapshot(s.snapshot)
 	candidate.Intents = append(candidate.Intents, i)
 	if err := caller.Err(); err != nil {
@@ -236,7 +257,7 @@ func (r *intentRuntime) BeginIntent(caller context.Context, key, owner, name str
 		return beginIntentResult{}, err
 	}
 	h := probeHandle{owner: r.owner, id: id}
-	h.session = &probeSession{id: id, principal: principal.ID, target: target, caller: caller, ctx: phase, cancel: cancel, eligible: true}
+	h.session = &probeSession{id: id, principal: principal, target: target, caller: caller, ctx: phase, cancel: cancel, eligible: true}
 	// Cancellation during commit leaves a durable terminal tombstone, never a
 	// handle. This private temporary session owns the pending cleanup as well.
 	r.sessions[id] = h.session

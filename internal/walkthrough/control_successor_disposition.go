@@ -9,7 +9,7 @@ import (
 // Called only with the current inventory under the exclusive accounting turn.
 // It consumes durable dispositions; it never reconciles/clears uncertainty.
 func successorDisposition(snapshot controlSnapshot, i controlIntent, inventory generation.AccountingInventory, barriers controlAccountingBarriers) string {
-	if i.LegacyVersion != 0 || i.KeyDigest == "" || i.RequestHashVersion != 1 {
+	if i.LegacyVersion != 0 || i.KeyDigest == "" || (i.RequestHashVersion != 1 && i.RequestHashVersion != 2) {
 		return "unsupported_predecessor"
 	}
 	if activeExecutionState(executionState(i.State)) || i.State == "probe" {
@@ -115,4 +115,21 @@ func (r *intentRuntime) successorRetiringLocked(i controlIntent) bool {
 		}
 	}
 	return false
+}
+
+// Shared by advice, insertion and admission; allowedChild is empty until the
+// exact child has been durably claimed. No new ledger or cleanup logic lives here.
+func (r *intentRuntime) successorEligibilityLocked(i controlIntent, inventory generation.AccountingInventory, allowedChild string) string {
+	reason := successorDisposition(r.owner.store.snapshot, i, inventory, r.owner.store.accountingBarriers)
+	if reason == "eligible" && r.successorRetiringLocked(i) {
+		reason = "prior_draining"
+	}
+	if reason == "eligible" {
+		for _, child := range r.owner.store.snapshot.Intents {
+			if child.PredecessorReceiptID == i.ID && child.ID != allowedChild {
+				return "successor_exists"
+			}
+		}
+	}
+	return reason
 }

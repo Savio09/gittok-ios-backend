@@ -5,7 +5,7 @@ import "time"
 // Probe policy against an independent bounded copy: advice consumes no start,
 // changes no cooldown, and reserves neither future capacity nor spending.
 func (r *intentRuntime) successorPolicyLocked(i controlIntent, targetID int64) string {
-	if r.now().Before(i.CooldownUntil) {
+	if r.successorCooldownLocked(i, targetID) != nil {
 		return "target_cooldown"
 	}
 	target := admissionTarget(i.RequestedOwner, i.RequestedName)
@@ -27,11 +27,21 @@ func (r *intentRuntime) successorPolicyLocked(i controlIntent, targetID int64) s
 		copy := *value
 		p.targets[key] = &copy
 	}
-	if p.checkCooldown(canonicalAdmissionTarget(targetID)) != nil || i.Identity != nil && p.checkCooldown(canonicalAdmissionTarget(i.Identity.RepoID)) != nil {
-		return "target_cooldown"
-	}
 	if len(r.owner.store.snapshot.Intents) >= maxControlRecords || p.acquire(i.Principal, target, r.activeCallerLocked(i.Principal), occupied, r.maxJobs) != nil {
 		return "admission_limited"
 	}
 	return "eligible"
+}
+
+func (r *intentRuntime) successorCooldownLocked(i controlIntent, targetID int64) error {
+	if r.now().Before(i.CooldownUntil) {
+		return rejectAdmission("target_cooldown", i.CooldownUntil.Sub(r.now()), false)
+	}
+	if err := r.policy.checkCooldown(canonicalAdmissionTarget(targetID)); err != nil {
+		return err
+	}
+	if i.Identity != nil {
+		return r.policy.checkCooldown(canonicalAdmissionTarget(i.Identity.RepoID))
+	}
+	return nil
 }

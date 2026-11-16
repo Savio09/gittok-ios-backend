@@ -138,6 +138,8 @@ func (a *probeAcquisitionAdapter) finishAcquisitionError(h probeHandle, err erro
 	end := probeSourceUnavailable
 	if errors.Is(err, githubclient.ErrCallBudget) {
 		end = probeBudgetExhausted
+	} else if errors.Is(err, errTargetIdentityChanged) {
+		end = probeTargetIdentityChanged
 	} else if errors.Is(err, githubclient.ErrCredentialPolicy) {
 		end = probeIdentityWithheld
 	}
@@ -286,12 +288,19 @@ func (h *probeObservationGuard) ValidateResult(slug githubclient.RepositorySlug,
 	if err := h.ValidateLookup(slug); err != nil {
 		return err
 	}
+
+	var assertion error
+	if i := h.owner.adapter.runtime.intentLocked(h.owner.run.session.id); i == nil {
+		return errProbeOwner
+	} else if i.RequestHashVersion == 2 && i.ExpectedGitHubID != repo.ID {
+		assertion = errTargetIdentityChanged
+	}
 	for _, id := range h.matching(slug) {
 		if id.RepoID != repo.ID || normalizedObservationSlug(id.Owner, id.Name) != normalizedObservationSlug(repo.Owner, repo.Name) {
-			return githubclient.ErrVisibilityChanged
+			return errors.Join(githubclient.ErrVisibilityChanged, assertion)
 		}
 	}
-	return nil
+	return assertion
 }
 func (h *probeObservationGuard) AcceptLookup(slug githubclient.RepositorySlug, repo githubclient.Repo, release func(bool)) error {
 	if err := h.ValidateResult(slug, repo); err != nil {

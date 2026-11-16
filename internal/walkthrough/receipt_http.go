@@ -23,6 +23,7 @@ type durableRequestInput struct {
 	method, key, owner, name, id string
 	advice                       bool
 	expectedGitHubID             int64
+	request                      intentRequest
 }
 type durableRequestResult struct {
 	receipt durableReceiptResponse
@@ -107,6 +108,8 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	var bodyErr error
 	if input.advice {
 		input.expectedGitHubID, bodyErr = readSuccessorAdviceBody(r.Body)
+	} else if input.method == http.MethodPost {
+		input.request, bodyErr = readDurableIntentBody(r.Body)
 	} else {
 		bodyErr = readDurableEmptyBody(r.Body)
 	}
@@ -169,7 +172,13 @@ func (s *DurableService) observeRequest(task *runtimeRequest, input durableReque
 	}
 	id := input.id
 	if input.method == http.MethodPost {
-		begun, err := s.owner.runtime.BeginIntent(task.ctx, input.key, input.owner, input.name)
+		var begun beginIntentResult
+		var err error
+		if input.request.Version == 2 {
+			begun, err = s.owner.beginSuccessor(task.ctx, input.key, input.owner, input.name, input.request)
+		} else {
+			begun, err = s.owner.runtime.BeginIntent(task.ctx, input.key, input.owner, input.name)
+		}
 		if err != nil {
 			results <- durableRequestResult{err: err}
 			return
@@ -248,6 +257,13 @@ func writeDurableError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, errSuccessorExists):
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}{"This action already has a successor.", "successor_exists"})
 	case errors.Is(err, errIntentConflict):
 		failDurableHTTP(w, 409, "This action belongs to a different repository request.")
 	case errors.Is(err, ErrJobUnavailable):
