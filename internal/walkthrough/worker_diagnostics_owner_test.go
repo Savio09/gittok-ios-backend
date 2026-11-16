@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -77,6 +78,12 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 	if last["msg"] != "walkthrough_execution_observed" || last["control_state"] != state || last["reason"] != reason || last["worker_started"] != started {
 		t.Fatalf("terminal event %+v", last)
 	}
+	for _, key := range []string{"provider_http_attempts", "provider_http_ms", "provider_request_body_bytes", "provider_body_bytes_read"} {
+		value, ok := last[key].(float64)
+		if !ok || value < 0 || !started && value != 0 {
+			t.Fatalf("invalid provider aggregate %s: %+v", key, last)
+		}
+	}
 	startedCount := 0
 	for _, r := range records {
 		allowed := "|time|level|msg|execution_id|"
@@ -94,7 +101,7 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 				t.Fatal("negative duration")
 			}
 		case "walkthrough_execution_observed":
-			allowed += "control_state|reason|worker_started|"
+			allowed += "control_state|reason|worker_started|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
 		default:
 			t.Fatalf("unknown event %+v", r)
 		}
@@ -112,7 +119,7 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 
 func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 	raw := captureEngineLogs(t)
-	for _, scenario := range []string{"ready", "revision", "rejected", "provider", "tools", "disabled", "sink-error"} {
+	for _, scenario := range []string{"ready", "revision", "rejected", "provider", "malformed", "tools", "disabled", "sink-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, source, draft, review := engineInvestigation(t)
 			var logs diagnosticLog
@@ -128,6 +135,7 @@ func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 				logger = slog.New(diagnosticHandler{Handler: slog.NewJSONHandler(&logs, nil), before: func(context.Context, slog.Record) {}, failure: errors.New("PRIVATE_SINK_ERROR")})
 			}
 			var calls atomic.Int32
+			var offered, received atomic.Int64
 			o, _ := workerFixture(t, source, func(c *offlineAdmissionConfig) {
 				if scenario == "revision" {
 					c.Engine = revisionConfig()
@@ -135,10 +143,24 @@ func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 				if scenario == "tools" {
 					c.Engine.MaxCalls = 8
 				}
-			}, func(*http.Request) (*http.Response, error) {
+			}, func(req *http.Request) (response *http.Response, err error) {
+				offered.Add(req.ContentLength)
+				defer func() {
+					if response != nil {
+						raw, readErr := io.ReadAll(response.Body)
+						if readErr != nil {
+							t.Error(readErr)
+						}
+						response.Body = io.NopCloser(bytes.NewReader(raw))
+						received.Add(int64(len(raw)))
+					}
+				}()
 				n := calls.Add(1)
 				if scenario == "provider" {
 					return nil, errors.New("PRIVATE_CREDENTIAL_PROVIDER_ERROR")
+				}
+				if scenario == "malformed" {
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("PRIVATE_INVALID_JSON"))}, nil
 				}
 				if scenario == "tools" {
 					switch n {
@@ -171,6 +193,9 @@ func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 			case "provider":
 				state, reason, wantCalls = "failed", "provider_unavailable", 1
 				wantStages = "preparing,writing"
+			case "malformed":
+				state, reason, wantCalls = "failed", "provider_response", 1
+				wantStages = "preparing,writing"
 			case "rejected":
 				state, reason = "failed", "story_rejected"
 				wantStages = "preparing,writing,reviewing"
@@ -185,6 +210,10 @@ func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 				return
 			}
 			records := checkDiagnosticOutcome(t, logs.text(), q.id, state, reason, true)
+			final := records[len(records)-1]
+			if final["provider_http_attempts"] != float64(wantCalls) || final["provider_request_body_bytes"] != float64(offered.Load()) || final["provider_body_bytes_read"] != float64(received.Load()) || o.workers.engine.providerHTTP != nil {
+				t.Fatalf("wrong owned aggregate: %+v", final)
+			}
 			var stages []string
 			for _, r := range records {
 				if r["msg"] == "walkthrough_stage_completed" {

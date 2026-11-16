@@ -161,7 +161,7 @@ func (q *queuedExecution) executeWorker() {
 		}
 		if err == nil {
 			var accepted Accepted
-			accepted, err = pool.engine.runOwned(w.ctx, q.id, w.investigation, stages.change, w.calls, w.presentation)
+			accepted, err = pool.engine.runOwned(w.ctx, q.id, w.investigation, stages.change, w.calls, w.presentation, q.diagnostics.providerStats())
 			if err == nil {
 				stages.change("publishing")
 				err = w.publish(accepted)

@@ -68,7 +68,7 @@ func TestOwnedEngineDispatchFailureIsAccountedByBoundDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &observedEngineCalls{directEngineCalls: directEngineCalls{ledger}}
-	_, err = engine.runOwned(inv.Context(), "owned-driver", inv, nil, driver, ownedPresentationTest(t, engine, inv))
+	_, err = engine.runOwned(inv.Context(), "owned-driver", inv, nil, driver, ownedPresentationTest(t, engine, inv), nil)
 	if err == nil || calls != 1 {
 		t.Fatalf("expected one unknown provider attempt: %d %v", calls, err)
 	}
@@ -117,7 +117,7 @@ func TestOwnedEngineRevisionPlansBothCallsAndLateBindsReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &observedEngineCalls{directEngineCalls: directEngineCalls{ledger}}
-	accepted, err := engine.runOwned(inv.Context(), "owned-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv))
+	accepted, err := engine.runOwned(inv.Context(), "owned-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv), nil)
 	if err != nil || accepted.ID() == "" || calls != 4 {
 		t.Fatalf("owned revision failed: calls%d %v", calls, err)
 	}
@@ -165,7 +165,11 @@ func TestOwnedEngineAuthorizationUncertaintyNeverRefundsRewrite(t *testing.T) {
 		}
 		return nil
 	}
-	accepted, err := engine.runOwned(inv.Context(), "uncertain-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv))
+	var stats providerHTTPStats
+	accepted, err := engine.runOwned(inv.Context(), "uncertain-pair", inv, nil, driver, ownedPresentationTest(t, engine, inv), &stats)
+	if stats.attempts != 2 {
+		t.Fatalf("unused paired reservations counted as HTTP: %+v", stats)
+	}
 	if !errors.Is(err, lost) || accepted.ID() != "" || calls != 2 {
 		t.Fatalf("uncertain authorization dispatched: %d %v", calls, err)
 	}
@@ -227,9 +231,11 @@ func TestOwnedEngineFinishFailureStopsAndOverflowBlocks(t *testing.T) {
 			}
 			e.driver = driver
 			e.callPolicySHA256 = strings.Repeat("e", 64)
+			var stats providerHTTPStats
+			e.providerHTTP = &stats
 			budget := engineBudget{}
 			_, err = e.respond(context.Background(), "finish-"+mode, &budget, responseRequest{Instructions: "bounded"}, false)
-			if err == nil || calls != 1 || len(driver.finished) != 1 {
+			if err == nil || calls != 1 || stats.attempts != 1 || stats.requestBytes <= 0 || len(driver.finished) != 1 {
 				t.Fatalf("completion retried or omitted: %v", err)
 			}
 			if mode == "overflow" {

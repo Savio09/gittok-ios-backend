@@ -49,6 +49,7 @@ type EngineConfig struct {
 }
 
 type Engine struct {
+	providerHTTP     *providerHTTPStats
 	presentation     *ownedPresentation
 	cfg              EngineConfig
 	ledger           *generation.Ledger
@@ -319,7 +320,9 @@ func (e *Engine) respondReserved(ctx context.Context, jobID string, budget *engi
 	budget.calls++
 	budget.input += len(body)
 	budget.spent += maximum
+	started := e.providerHTTP.beginAttempt(len(body))
 	response, err := e.client.Do(httpRequest)
+	e.providerHTTP.endWait(started)
 	if err != nil {
 		return zero, ErrProviderUnavailable
 	}
@@ -327,7 +330,9 @@ func (e *Engine) respondReserved(ctx context.Context, jobID string, budget *engi
 	if response.StatusCode != http.StatusOK {
 		return zero, &ProviderStatusError{Status: response.StatusCode}
 	}
+	started = e.providerHTTP.start()
 	contents, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	e.providerHTTP.endRead(started, len(contents))
 	if err != nil || len(contents) > 1<<20 || json.Unmarshal(contents, &zero) != nil {
 		return responseEnvelope{}, ErrProviderResponse
 	}

@@ -52,6 +52,8 @@ func fakeServerJSON(value any) *http.Response {
 
 type serverFake struct {
 	providerFailure bool
+	providerOffered atomic.Int64
+	providerRead    atomic.Int64
 	paid            atomic.Int64
 	github          atomic.Int64
 	beforePaid      func()
@@ -89,7 +91,18 @@ func (f *serverFake) source(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected fake GitHub endpoint")
 	}
 }
-func (f *serverFake) provider(r *http.Request) (*http.Response, error) {
+func (f *serverFake) provider(r *http.Request) (response *http.Response, err error) {
+	f.providerOffered.Add(r.ContentLength)
+	defer func() {
+		if response != nil {
+			raw, readErr := io.ReadAll(response.Body)
+			if readErr != nil {
+				panic(readErr)
+			}
+			response.Body = io.NopCloser(bytes.NewReader(raw))
+			f.providerRead.Add(int64(len(raw)))
+		}
+	}()
 	call := f.paid.Add(1)
 	if f.providerFailure {
 		return nil, errors.New("PRIVATE_PROVIDER_FAILURE")
@@ -294,7 +307,7 @@ func TestComposedDurableAuthTelemetryCacheAndRestart(t *testing.T) {
 			if err := app.close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			assertComposedWorkerDiagnostics(t, logs.text(), "published")
+			assertComposedWorkerDiagnostics(t, logs.text(), "published", f)
 			if err := os.RemoveAll(cfg.PreviewCacheDir); err != nil {
 				t.Fatal(err)
 			}

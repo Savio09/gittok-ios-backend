@@ -92,7 +92,7 @@ func TestFrozenContextInvalidSelectionAndCapacityRefuseBeforeReserve(t *testing.
 				}
 			}
 			driver := &observedEngineCalls{directEngineCalls: directEngineCalls{ledger}}
-			accepted, err := engine.runOwned(inv.Context(), "invalid-context", inv, nil, driver, p)
+			accepted, err := engine.runOwned(inv.Context(), "invalid-context", inv, nil, driver, p, nil)
 			if kind == "capacity" && (!errors.Is(err, errArtifactCapacity) || !strings.Contains(err.Error(), "encoded bytes")) {
 				t.Fatalf("fixture must exceed encoded capacity, not fail unrelated validation: %v", err)
 			}

@@ -291,7 +291,13 @@ func TestWorkerLedgerBudgetRefusalProvesAbsenceBeforeTerminal(t *testing.T) {
 	if err != nil || len(inv.Entries()) != 0 {
 		t.Fatalf("refusal reserved: %v %+v", err, inv.Entries())
 	}
-	checkDiagnosticOutcome(t, logs.text(), q.id, "failed", "budget_exhausted", true)
+	records := checkDiagnosticOutcome(t, logs.text(), q.id, "failed", "budget_exhausted", true)
+	final := records[len(records)-1]
+	for _, key := range []string{"provider_http_attempts", "provider_http_ms", "provider_request_body_bytes", "provider_body_bytes_read"} {
+		if final[key] != float64(0) {
+			t.Fatalf("budget refusal invented provider activity: %+v", final)
+		}
+	}
 }
 
 func TestWorkerReadyReopensAndReusesWithoutPaidReplay(t *testing.T) {

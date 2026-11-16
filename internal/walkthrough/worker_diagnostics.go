@@ -11,6 +11,7 @@ import (
 // must return promptly; calls are synchronous, outside domain locks, and remain
 // inside queue drain ownership. No logger flush/Close or delivery is promised.
 type workerDiagnostics struct {
+	provider providerHTTPStats
 	logger   *slog.Logger
 	id       string // Generated admission ID, never a caller's Engine.Run identifier.
 	admitted time.Time
@@ -129,5 +130,7 @@ func (q *queuedExecution) observeExecution(completed bool) {
 	err := q.workerErr
 	s.unlockControl()
 	status, category := workerDiagnosticOutcome(known, state, reason, err)
-	d.emit("walkthrough_execution_observed", slog.String("control_state", status), slog.String("reason", category), slog.Bool("worker_started", d.started))
+	d.emit("walkthrough_execution_observed", slog.String("control_state", status), slog.String("reason", category), slog.Bool("worker_started", d.started),
+		slog.Int64("provider_http_attempts", d.provider.attempts), slog.Float64("provider_http_ms", diagnosticMillis(d.provider.elapsed)),
+		slog.Int64("provider_request_body_bytes", d.provider.requestBytes), slog.Int64("provider_body_bytes_read", d.provider.readBytes))
 }
