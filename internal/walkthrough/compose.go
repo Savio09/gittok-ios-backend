@@ -46,7 +46,7 @@ func composePreview(a Accepted, source *analysis.SourceSnapshot) (apimodel.RepoP
 func composeFrame(id Identity, input preview.Input, disposition compositionDisposition) apimodel.RepoPreview {
 	slug := id.Owner + "/" + id.Name
 	p := apimodel.RepoPreview{ID: slug, GitHubID: id.RepoID, Owner: id.Owner, Name: id.Name, Slug: slug, GitHubURL: "https://github.com/" + slug, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted}
-	context := &apimodel.SourceContext{Scope: apimodel.SourceScopeMetadata, Commit: id.Commit, Sections: []apimodel.Section{{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: "Source analysis is unavailable for this walkthrough.", EvidenceMode: apimodel.NotExecuted}}}
+	context := &apimodel.SourceContext{Scope: apimodel.SourceScopeMetadata, Commit: id.Commit, Sections: []apimodel.Section{{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: "Source analysis is unavailable for this walkthrough. Contribution guidance is unavailable in the inspected sources.", EvidenceMode: apimodel.NotExecuted}}}
 	if disposition != compositionMetadataOnly {
 		p = preview.Build(input)
 		context.Scope = apimodel.SourceScopeSelected

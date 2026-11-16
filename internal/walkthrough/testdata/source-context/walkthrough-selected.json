@@ -136,6 +136,29 @@
       },
       {
         "kind": "decision",
+        "title": "Contribution documents",
+        "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+        "claims": [
+          {
+            "label": "Contribution document",
+            "source": {
+              "kind": "file",
+              "ref": "CONTRIBUTING.md",
+              "lines": "3-3",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L3-L3"
+            },
+            "excerpt": "Read the tests.",
+            "explanation": "The inspected document \"CONTRIBUTING.md\" states: \"Read the tests.\".",
+            "supports": "An attributed passage from this document at the cited revision.",
+            "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          }
+        ],
+        "evidence_mode": "not_executed"
+      },
+      {
+        "kind": "decision",
         "title": "Coverage notes",
         "body": "Some files could not be read in full, so details may be missing.",
         "evidence_mode": "not_executed"

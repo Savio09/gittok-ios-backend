@@ -6,7 +6,7 @@
       {
         "kind": "decision",
         "title": "Coverage notes",
-        "body": "Source analysis is unavailable for this walkthrough.",
+        "body": "Source analysis is unavailable for this walkthrough. Contribution guidance is unavailable in the inspected sources.",
         "evidence_mode": "not_executed"
       }
     ]

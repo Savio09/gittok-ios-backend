@@ -32,7 +32,7 @@ type Input struct {
 // BuilderVersion identifies the preview builder's output semantics. Bump it
 // whenever ranking, schema or claim wording changes, so stored previews built
 // by an older builder are never served as current.
-const BuilderVersion = 7
+const BuilderVersion = 8
 
 // Build is pure: no GitHub requests, environment, model calls or current clock.
 func Build(in Input) apimodel.RepoPreview {
@@ -47,6 +47,10 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 		in.Coverage.AnalysisIncomplete = true
 		in.Coverage.FilesNotAcquired = true
 		return BuildContext(context.Background(), in)
+	}
+	if in.Coverage.IdentityUnverified {
+		in.Inspection.Files, in.Inspection.Paths = nil, nil
+		in.Inspection.Revision = crawler.Revision{}
 	}
 	if ctx.Err() != nil || (in.Coverage.AnalysisIncomplete && len(in.Inspection.Paths)+len(in.Inspection.Files) > 0) {
 		return metadataOnly()
@@ -97,6 +101,7 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 			p.Sections = append(p.Sections, section)
 		}
 	}
+	p.Sections = append(p.Sections, contributionSection(claims))
 	if notes := coverageNotes(in, classification, explained, omitted); len(notes) > 0 {
 		p.Sections = append(p.Sections, apimodel.Section{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: strings.Join(notes, "\n"), EvidenceMode: apimodel.NotExecuted})
 	}
