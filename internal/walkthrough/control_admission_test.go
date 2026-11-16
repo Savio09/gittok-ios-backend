@@ -385,6 +385,27 @@ func TestControlAdmissionAttachesAtArtifactAndExecutionTableCapacity(t *testing.
 		}
 	}, nil)
 	r := o.runtime
+	// This saturated snapshot requires whole-table durable shutdown writes.
+	// Run after deferred extra-lease releases and before the generic 2s cleanup;
+	// race instrumentation exceeds that small-fixture bound even at baseline.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		started := time.Now()
+		err := o.Close(ctx)
+		t.Logf("capacity fixture physical close: %s", time.Since(started))
+		if err != nil {
+			t.Fatalf("capacity fixture close: %v", err)
+		}
+		if !r.lifecycle.physicalDrained.Load() {
+			t.Fatal("capacity fixture did not physically drain")
+		}
+		select {
+		case <-r.drained:
+		default:
+			t.Fatal("capacity fixture retained runtime work")
+		}
+	})
 	first := startIntent(t, r, 224)
 	if _, err := o.adapter.acquireAndAdmit(*first.probe); err != nil {
 		t.Fatal(err)
