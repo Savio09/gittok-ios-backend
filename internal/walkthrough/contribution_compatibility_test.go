@@ -22,7 +22,8 @@ import (
 )
 
 // These are the exact previous canonical policy preimages, not a new policy
-// override in production. Source selection and the stored schema are unchanged.
+// override in production. This historical source1/builder7 boundary is retained
+// alongside the later selection-policy boundary below.
 func previousContributionPolicy(t *testing.T, limits analysis.Limits) (string, string) {
 	t.Helper()
 	raw, err := json.Marshal(struct {
@@ -45,12 +46,19 @@ func previousContributionPolicy(t *testing.T, limits analysis.Limits) (string, s
 }
 
 func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *testing.T) {
-	for _, selected := range []bool{false, true} {
+	for _, tc := range []struct {
+		predecessor string
+		selected    bool
+	}{
+		{"source1-builder7", false}, {"source1-builder7", true},
+		{"selection1-source2-builder8", false}, {"selection1-source2-builder8", true},
+	} {
+		predecessor, selected := tc.predecessor, tc.selected
 		name := "absent"
 		if selected {
 			name = "selected"
 		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(predecessor+"/"+name, func(t *testing.T) {
 			_, g, draft, review := engineInvestigation(t)
 			transport := &composeTransport{g: g, commit: strings.Repeat("a", 40)}
 			sourceService := analysis.NewPublicService(githubclient.WithHTTPClient(&http.Client{Transport: transport}), githubclient.WithMaxRetries(0))
@@ -102,11 +110,20 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 				t.Fatal(err)
 			}
 			oldSource, oldAnalysis := previousContributionPolicy(t, analysis.DefaultLimits())
+			oldAcquisition := sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/acquisition1.json"))
+			if predecessor == "selection1-source2-builder8" {
+				oldSource = sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/source2_builder8.json"))
+				oldAnalysis = sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/analysis2_builder8.json"))
+				if oldAcquisition == e.Descriptor.AcquisitionSHA256 {
+					t.Fatal("selection acquisition policy did not change")
+				}
+			}
 			if oldSource == policy || oldAnalysis == e.Descriptor.AnalysisSHA256 {
 				t.Fatal("policy did not change")
 			}
 			oldDescriptor := e.Descriptor
 			oldDescriptor.AnalysisSHA256 = oldAnalysis
+			oldDescriptor.AcquisitionSHA256 = oldAcquisition
 			oldKey, err := contentIdentityKey(oldDescriptor)
 			if err != nil {
 				t.Fatal(err)
@@ -257,5 +274,66 @@ func TestContributionCompositionRetainsGuidanceAndNarrativeSeparation(t *testing
 	p := composeFrame(accepted.Identity(), preview.Input{}, compositionMetadataOnly)
 	if !strings.Contains(p.SourceContext.Sections[0].Body, "Contribution guidance is unavailable in the inspected sources.") {
 		t.Fatal("metadata fallback omitted guidance availability")
+	}
+}
+
+func TestContributionSelectionChangesOnlyAcquisitionAndAnalysisPolicy(t *testing.T) {
+	var prior contentIdentityDescriptor
+	raw := mustControlBytes(t, "testdata/contribution_selection_policy/descriptor1.json")
+	if err := json.Unmarshal(raw, &prior); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(engineConfig(), engineLedger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := analysis.SourceSnapshotPolicySHA256(analysis.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := engine.contentDescriptor(prior.Identity, analysis.DefaultLimits(), policy, "release-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AcquisitionSHA256 == prior.AcquisitionSHA256 || current.AnalysisSHA256 == prior.AnalysisSHA256 {
+		t.Fatal("selection reuse policy unchanged")
+	}
+	if prior.AcquisitionSHA256 != sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/acquisition1.json")) || prior.AnalysisSHA256 != sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/analysis2_builder8.json")) {
+		t.Fatal("prior descriptor/preimage mismatch")
+	}
+	current.AcquisitionSHA256, current.AnalysisSHA256 = prior.AcquisitionSHA256, prior.AnalysisSHA256
+	if current != prior {
+		t.Fatal("unrelated generation/presentation/identity policy changed")
+	}
+}
+
+func TestContributionReservationInvestigationStillWithholdsSecretContent(t *testing.T) {
+	g := investigationFixture()
+	g.entries = append(g.entries, githubclient.TreeEntry{Path: "CONTRIBUTING.md", Type: "blob", Mode: "100644"})
+	g.files["CONTRIBUTING.md"] = "# Guide\n\n" + "gh" + "p_" + strings.Repeat("x", 36) + "\n"
+	investigation, err := BeginInvestigation(context.Background(), g, "owner", "project", analysis.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer investigation.Close()
+	if err = investigation.Seed(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = investigation.Read("CONTRIBUTING.md"); !errors.Is(err, ErrSourceUnavailable) {
+		t.Fatal("secret guide became evidence", err)
+	}
+	for _, f := range investigation.Snapshot().Files {
+		if f.Path == "CONTRIBUTING.md" {
+			t.Fatal("withheld guide retained")
+		}
+	}
+	count := 0
+	for _, p := range g.reads {
+		if p == "CONTRIBUTING.md" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatal("withheld guide was retried", count)
 	}
 }

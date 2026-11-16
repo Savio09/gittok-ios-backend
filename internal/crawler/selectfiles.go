@@ -52,8 +52,7 @@ func DefaultSelectionBudget() SelectionBudget {
 // what is worth reading; it never fetches content or makes a claim about truth.
 //
 // This is the canonical implementation of the heuristic the evidencepack
-// command (cmd/evidencepack) first prototyped; that command keeps its own copy
-// but could later call into here.
+// command (cmd/evidencepack) first prototyped; that command calls this selector.
 //
 // # Ranking (#algorithms)
 //
@@ -82,16 +81,20 @@ func DefaultSelectionBudget() SelectionBudget {
 func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []SelectedFile {
 	type candidate struct {
 		SelectedFile
-		depth      int
-		isSource   bool
-		isEntry    bool
-		supporting bool
+		depth           int
+		isSource        bool
+		isEntry         bool
+		supporting      bool
+		projectManifest bool
+		guidePriority   int // -1 means no contribution-document reservation
 	}
 
 	// Use the same manifest boundaries as the classifier. A Go source in a
 	// nested independent component must not borrow an ancestor module's scope.
 	components := map[string]bool{} // component root -> has go.mod
+	pathCounts := map[string]int{}
 	for _, e := range entries {
+		pathCounts[e.Path]++
 		if kind, ok := manifestKindOf(e.Path); e.Type == "blob" && e.Mode != "120000" && ok && kind.definesComponent() {
 			dir := path.Dir(e.Path)
 			components[dir] = components[dir] || kind == kindGoMod
@@ -131,11 +134,13 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 			fs.reason += "; supporting/test path (lower selection priority)"
 		}
 		cands = append(cands, candidate{
-			SelectedFile: SelectedFile{Path: e.Path, Score: fs.score, Reason: fs.reason},
-			depth:        strings.Count(e.Path, "/"),
-			isSource:     fs.isSource,
-			isEntry:      fs.isEntry,
-			supporting:   supporting,
+			SelectedFile:    SelectedFile{Path: e.Path, Score: fs.score, Reason: fs.reason},
+			depth:           strings.Count(e.Path, "/"),
+			isSource:        fs.isSource,
+			isEntry:         fs.isEntry,
+			supporting:      supporting,
+			projectManifest: fs.projectManifest,
+			guidePriority:   contributionReservationPriority(e, pathCounts[e.Path], components, supporting),
 		})
 	}
 
@@ -162,6 +167,9 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 	// counters. It is the single place the budget is enforced, so no selection
 	// path can exceed a cap.
 	take := func(i int) {
+		if selected[i] {
+			return
+		}
 		if budget.MaxFiles > 0 && count >= budget.MaxFiles {
 			return
 		}
@@ -197,7 +205,28 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 		}
 		take(i)
 	}
-	// Pass 2 — fill the remaining budget with the best of the rest.
+	// Preserve root tier100 manifests before reserving a guide. With no guide,
+	// these are already first in the ordinary ranked pass, so output is unchanged.
+	for i := range cands {
+		if cands[i].projectManifest && cands[i].depth == 0 {
+			take(i)
+		}
+	}
+	best := -1
+	for i, c := range cands {
+		if c.guidePriority < 0 {
+			continue
+		}
+		if best < 0 || c.guidePriority < cands[best].guidePriority ||
+			c.guidePriority == cands[best].guidePriority &&
+				(c.depth < cands[best].depth || c.depth == cands[best].depth && c.Path < cands[best].Path) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		take(best)
+	}
+	// Fill the remaining budget with the best of the rest.
 	for i := range cands {
 		if selected[i] {
 			continue
@@ -214,6 +243,37 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 		}
 	}
 	return out
+}
+
+// IsContributionDocument recognizes only the consumer's exact basename family.
+// It does not establish path safety, successful acquisition or applicability.
+func IsContributionDocument(p string) bool {
+	switch strings.ToLower(path.Base(p)) {
+	case "contributing", "contributing.md", "contributing.markdown", "contributing.rst", "contributing.txt":
+		return true
+	}
+	return false
+}
+
+func contributionReservationPriority(e githubclient.TreeEntry, count int, components map[string]bool, supporting bool) int {
+	if count != 1 || !IsContributionDocument(e.Path) ||
+		(e.Mode != "" && e.Mode != "100644" && e.Mode != "100755") ||
+		e.Path != path.Clean(e.Path) || strings.HasPrefix(e.Path, "/") {
+		return -1
+	}
+	dir := path.Dir(e.Path)
+	switch dir {
+	case ".":
+		return 0
+	case ".github":
+		return 1
+	case "docs":
+		return 2
+	}
+	if _, declared := components[dir]; declared && !supporting {
+		return 3
+	}
+	return -1
 }
 
 // Treat declared nested component names and cmd/<binary> names as identities,
@@ -244,10 +304,11 @@ func selectionSupportingPath(p string, components map[string]bool) bool {
 // fileScore is the heuristic verdict for a single path: its weight, the reason
 // it carries signal, and the two flags the budget caps act on.
 type fileScore struct {
-	score    int
-	reason   string
-	isSource bool // matched only by generic extension, not by a named rule
-	isEntry  bool // a likely program entry point the classifier needs to read
+	score           int
+	reason          string
+	isSource        bool // matched only by generic extension, not by a named rule
+	isEntry         bool // a likely program entry point the classifier needs to read
+	projectManifest bool // the existing tier100 dependency/project family only
 }
 
 // scoreTreeFile ranks one path by how much project signal it usually carries.
@@ -264,7 +325,7 @@ func scoreTreeFile(p string) fileScore {
 	case "package.json", "go.mod", "cargo.toml", "pyproject.toml",
 		"requirements.txt", "gemfile", "pom.xml", "build.gradle",
 		"composer.json", "pubspec.yaml", "setup.py":
-		return fileScore{score: 100 - depth, reason: "dependency/project manifest (strongest signal)"}
+		return fileScore{score: 100 - depth, reason: "dependency/project manifest (strongest signal)", projectManifest: true}
 	}
 	// Contribution + licensing docs.
 	if strings.HasPrefix(base, "contributing") {

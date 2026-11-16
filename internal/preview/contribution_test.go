@@ -247,3 +247,20 @@ func TestContributionOpaqueBlocksRetainOnlyDocumentLinks(t *testing.T) {
 		t.Fatalf("lost complete ordinary paragraph: %q", c.Excerpt)
 	}
 }
+
+func TestContributionUnavailableWhenSharedSelectionBudgetRefusesGuide(t *testing.T) {
+	in := contributionInput(contributionFile("CONTRIBUTING.md", "Read the guide.\n"))
+	guide := contributionCandidates(context.Background(), in)
+	if len(guide) != 1 {
+		t.Fatal("missing acquired guide candidate")
+	}
+	// Exercise the shared selector and actual section consumer with a full
+	// preceding budget; a rejected candidate cannot populate the decision body.
+	candidates := make([]candidate, maxClaims)
+	candidates = append(candidates, guide...)
+	selected, omitted := selectClaims(candidates, false, false)
+	section := contributionSection(selected)
+	if len(selected) != maxClaims || omitted != 1 || len(section.Claims) != 0 || section.Body != contributionUnavailable {
+		t.Fatal("refused guide fabricated section", section)
+	}
+}

@@ -12,7 +12,7 @@ import (
 // by typed settings, prompts or schemas below. Reuse is conservative: changing
 // any component invalidates the whole content key, never an accounting barrier.
 const (
-	acquisitionPolicyVersion  = 1 // selection, UTF-8 clipping, secret filtering, component scope
+	acquisitionPolicyVersion  = 2 // selection, UTF-8 clipping, secret filtering, component scope
 	analysisPolicyVersion     = 2 // inspection/witness schema; builder version is also included
 	generationPolicyVersion   = 4 // fitting, tools, grounding, revision, validation and pricing algorithm
 	presentationPolicyVersion = 5 // acceptance rendering, citations, visuals and complete receipt metadata bounds

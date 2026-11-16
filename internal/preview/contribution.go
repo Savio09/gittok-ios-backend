@@ -16,13 +16,6 @@ const contributionUnavailable = "Contribution guidance is unavailable in the ins
 const maxContributionDocuments = 2
 const maxContributionExcerptBytes = 512
 
-func contributionName(p string) bool {
-	switch strings.ToLower(path.Base(p)) {
-	case "contributing", "contributing.md", "contributing.markdown", "contributing.rst", "contributing.txt":
-		return true
-	}
-	return false
-}
 func contributionPriority(p string) int {
 	switch {
 	case path.Dir(p) == ".":
@@ -55,7 +48,7 @@ func contributionCandidates(ctx context.Context, in Input) []candidate {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if counts[f.Path] == 1 && contributionName(f.Path) {
+		if counts[f.Path] == 1 && crawler.IsContributionDocument(f.Path) {
 			files = append(files, f)
 		}
 	}

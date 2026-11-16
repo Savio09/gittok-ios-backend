@@ -1,0 +1,1 @@
+{"Version":1,"Limits":{"Timeout":30000000000,"MaxTreeEntries":5000,"MaxDepth":12,"MaxFiles":16,"MaxFileBytes":65536,"MaxTotalBytes":524288,"MaxAPICalls":80,"MaxResponseBytes":16777216},"Selection":{"MaxFiles":16,"MaxSource":6,"MaxPerBase":3,"MaxEntry":4}}
