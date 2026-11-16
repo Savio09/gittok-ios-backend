@@ -1,0 +1,247 @@
+package walkthrough
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/Savio09/gittok-ios-backend/internal/generation"
+)
+
+// StoreAdminOperation selects one explicit offline operation. None starts work
+// or initializes, increases, reserves, settles, or repairs a spending ledger.
+type StoreAdminOperation string
+
+const (
+	StoreAdminInitArtifacts    StoreAdminOperation = "init-artifacts"
+	StoreAdminInspectArtifacts StoreAdminOperation = "inspect-artifacts"
+	StoreAdminInitControl      StoreAdminOperation = "init-control"
+	StoreAdminMigrateLegacy    StoreAdminOperation = "migrate-legacy"
+	StoreAdminReconcileControl StoreAdminOperation = "reconcile-control"
+)
+
+var ErrStoreAdminOptions = errors.New("invalid offline store administration options")
+var ErrStoreAdminRefused = errors.New("offline store administration refused")
+
+type StoreAdminOptions struct {
+	Operation                                      StoreAdminOperation
+	LedgerPath, ArtifactDirectory, ControlPath     string
+	ExpectedLedgerID, ExpectedArtifactID, WindowID string
+	MaxWindowMicros                                int64
+	MaxReservations                                int
+	// DeclareNew asserts first use, never recovery of missing history.
+	DeclareNew      bool
+	BackupDirectory string
+	FailureCooldown time.Duration
+}
+type StoreAdminBackupDisposition string
+
+const (
+	StoreAdminBackupUnconfirmed StoreAdminBackupDisposition = "unconfirmed_may_be_partial"
+	StoreAdminBackupVerified    StoreAdminBackupDisposition = "verified"
+)
+
+type StoreAdminResult struct {
+	LedgerID          string                      `json:"ledger_id,omitempty"`
+	ArtifactID        string                      `json:"artifact_id,omitempty"`
+	ControlID         string                      `json:"control_id,omitempty"`
+	Revision          uint64                      `json:"revision,omitempty"`
+	BackupPath        string                      `json:"backup_path,omitempty"`
+	BackupDisposition StoreAdminBackupDisposition `json:"backup_disposition,omitempty"`
+}
+
+// AdministerStore owns the existing ledger for the entire operation and reverse
+// dependency cleanup. Returned errors preserve causes for programmatic callers;
+// CLI callers must use fixed safe text, not print paths or underlying errors.
+// Success confirms storage only, not permission to execute or serve content.
+func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err error) {
+	o, err := validateStoreAdminOptions(options)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(ErrStoreAdminRefused, err)
+		}
+	}()
+	ledger, err := generation.OpenLedger(o.LedgerPath, generation.LedgerLimits{WindowID: o.WindowID, MaxWindowMicros: o.MaxWindowMicros, MaxReservations: o.MaxReservations}, time.Now)
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, ledger.Close()) }()
+	inventory, err := ledger.Inventory()
+	if err != nil {
+		return result, err
+	}
+	if inventory.LedgerID() != o.ExpectedLedgerID {
+		return result, ErrStoreAdminRefused
+	}
+	result.LedgerID = inventory.LedgerID()
+	if o.Operation == StoreAdminInitArtifacts {
+		if err = initializeArtifactStore(o.ArtifactDirectory); err != nil {
+			return result, err
+		}
+	}
+	artifacts, err := openArtifactStore(o.ArtifactDirectory, time.Now)
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, artifacts.Close()) }()
+	var marker artifactStoreMarker
+	if err = json.Unmarshal(artifacts.marker, &marker); err != nil {
+		return result, err
+	}
+	result.ArtifactID = marker.StoreID
+	if o.ExpectedArtifactID != "" && o.ExpectedArtifactID != marker.StoreID {
+		return result, ErrStoreAdminRefused
+	}
+	var control *controlStore
+	switch o.Operation {
+	case StoreAdminInitArtifacts, StoreAdminInspectArtifacts:
+		return result, nil
+	case StoreAdminInitControl:
+		control, err = initializeControlStore(o.ControlPath, ledger, artifacts)
+	case StoreAdminMigrateLegacy:
+		control, result.BackupPath, err = migrateControlStore(o.ControlPath, ledger, artifacts, controlMigrationOptions{BackupDirectory: o.BackupDirectory, FailureCooldown: o.FailureCooldown})
+		if result.BackupPath != "" {
+			result.BackupDisposition = StoreAdminBackupUnconfirmed
+			if err == nil {
+				result.BackupDisposition = StoreAdminBackupVerified
+			}
+		}
+	case StoreAdminReconcileControl:
+		control, err = openReconciledControlStore(o.ControlPath, ledger, artifacts, time.Now().UTC())
+	}
+	if err != nil {
+		return result, err
+	}
+	defer func() { err = errors.Join(err, control.Close()) }()
+	snapshot, err := control.Snapshot()
+	if err != nil {
+		return result, err
+	}
+	result.ControlID = snapshot.StoreID
+	result.Revision = snapshot.Revision
+	return result, nil
+}
+
+// Canonicalize existing private parents before mutation. Existing leaves retain
+// the store algorithms' no-symlink/no-hardlink rules; absent leaves never imply
+// authority to recreate history. Constructors recheck ownership after opening.
+func validateStoreAdminOptions(o StoreAdminOptions) (StoreAdminOptions, error) {
+	bad := func() (StoreAdminOptions, error) { return StoreAdminOptions{}, ErrStoreAdminOptions }
+	controlOp := false
+	switch o.Operation {
+	case StoreAdminInitArtifacts:
+		if !o.DeclareNew {
+			return bad()
+		}
+	case StoreAdminInspectArtifacts:
+		if o.DeclareNew {
+			return bad()
+		}
+	case StoreAdminInitControl:
+		controlOp = true
+		if !o.DeclareNew {
+			return bad()
+		}
+	case StoreAdminMigrateLegacy, StoreAdminReconcileControl:
+		controlOp = true
+		if o.DeclareNew {
+			return bad()
+		}
+	default:
+		return bad()
+	}
+	if !validArtifactID(o.ExpectedLedgerID) || o.WindowID == "" || len(o.WindowID) > 128 || o.MaxWindowMicros <= 0 || o.MaxReservations < 1 || o.MaxReservations > 4096 {
+		return bad()
+	}
+	if controlOp {
+		if !validArtifactID(o.ExpectedArtifactID) {
+			return bad()
+		}
+	} else if o.ControlPath != "" || o.ExpectedArtifactID != "" {
+		return bad()
+	}
+	if o.Operation == StoreAdminMigrateLegacy {
+		if o.FailureCooldown < time.Second || o.FailureCooldown > time.Hour {
+			return bad()
+		}
+	} else if o.BackupDirectory != "" || o.FailureCooldown != 0 {
+		return bad()
+	}
+	var err error
+	o.LedgerPath, err = adminFilePath(o.LedgerPath)
+	if err != nil {
+		return bad()
+	}
+	o.ArtifactDirectory, err = adminDirectory(o.ArtifactDirectory)
+	if err != nil {
+		return bad()
+	}
+	if controlOp {
+		o.ControlPath, err = adminFilePath(o.ControlPath)
+		if err != nil {
+			return bad()
+		}
+	}
+	names := map[string]bool{filepath.Join(o.ArtifactDirectory, artifactLockName): true}
+	for _, base := range []string{o.LedgerPath, o.ControlPath} {
+		if base == "" {
+			continue
+		}
+		if withinControlDirectory(base, o.ArtifactDirectory) {
+			return bad()
+		}
+		for _, suffix := range []string{"", ".lock", ".pending"} {
+			name := base + suffix
+			if names[name] {
+				return bad()
+			}
+			names[name] = true
+			if info, e := os.Lstat(name); e == nil {
+				if privateArtifactInfo(info) != nil {
+					return bad()
+				}
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return bad()
+			}
+		}
+	}
+	if o.Operation == StoreAdminMigrateLegacy {
+		o.BackupDirectory, err = adminDirectory(o.BackupDirectory)
+		if err != nil {
+			return bad()
+		}
+		if withinControlDirectory(o.BackupDirectory, filepath.Dir(o.ControlPath)) || withinControlDirectory(o.BackupDirectory, o.ArtifactDirectory) {
+			return bad()
+		}
+	}
+	return o, nil
+}
+func adminDirectory(path string) (string, error) {
+	if len(path) > 4096 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", ErrStoreAdminOptions
+	}
+	info, err := os.Lstat(path)
+	if err != nil || privateArtifactDirectory(info) != nil {
+		return "", ErrStoreAdminOptions
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", ErrStoreAdminOptions
+	}
+	return canonical, nil
+}
+func adminFilePath(path string) (string, error) {
+	if len(path) > 4096 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", ErrStoreAdminOptions
+	}
+	parent, err := adminDirectory(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}

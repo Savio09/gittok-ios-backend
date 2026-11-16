@@ -52,12 +52,12 @@ func openArtifactRoot(dir string, now func() time.Time) (*artifactStore, error) 
 	return s, nil
 }
 
-func initializeArtifactStore(dir string) error {
+func initializeArtifactStore(dir string) (err error) {
 	s, err := openArtifactRoot(dir, time.Now)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	defer func() { err = errors.Join(err, s.Close()) }()
 	entries, err := s.dir.ReadDir(1)
 	if len(entries) != 0 || err != io.EOF {
 		return errArtifactStoreUnavailable
@@ -128,6 +128,18 @@ func openArtifactStore(dir string, now func() time.Time) (*artifactStore, error)
 		return fail(err)
 	}
 	if _, _, _, err = s.inventoryLocked(); err != nil {
+		return fail(err)
+	}
+	// A readable marker after an uncertain initializer is not a durability
+	// acknowledgement. Confirm the exact held identity, then its directory,
+	// and recheck ownership. This does not confirm artifact payload durability.
+	if err = s.lock.Sync(); err != nil {
+		return fail(errArtifactStoreUnavailable)
+	}
+	if err = s.dir.Sync(); err != nil {
+		return fail(errArtifactStoreUnavailable)
+	}
+	if err = s.checkLocked(); err != nil {
 		return fail(err)
 	}
 	return s, nil
