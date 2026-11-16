@@ -3,7 +3,6 @@ package walkthrough
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"unicode/utf8"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
@@ -276,7 +275,6 @@ func (e *Engine) revise(ctx context.Context, jobID string, bundle Bundle, origin
 	request.pairPhase = true
 	prepared, err = e.prepareRequest(budget, request, true)
 	if err != nil || prepared.request.Model != e.cfg.Model || prepared.request.MaxOutputTokens < 1024 || prepared.request.MaxOutputTokens > reviewCap || len(prepared.body) > futureBytes || prepared.maximum > futureCost {
-		log.Printf("gittok: walkthrough job=%s revision_review_preflight=refused body_bytes=%d funded_bytes=%d max_cost_micros=%d funded_micros=%d", jobID, len(prepared.body), futureBytes, prepared.maximum, futureCost)
 		return Draft{}, Review{}, ErrGenerationBudget
 	}
 	stage("reviewing")

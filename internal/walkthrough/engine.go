@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -194,8 +193,6 @@ func (e *Engine) Run(ctx context.Context, jobID string, inv *Investigation, stag
 			}
 			sections, err := renderGeneratedDraft(bundle, draft)
 			if err != nil {
-				// Validator errors are fixed diagnostics, never source/model text.
-				log.Printf("gittok: walkthrough job=%s draft_validation=%q", jobID, err.Error())
 				return Accepted{}, ErrStoryRejected
 			}
 			// Retained repository metadata and capture time do not change at
@@ -224,18 +221,6 @@ func (e *Engine) Run(ctx context.Context, jobID string, inv *Investigation, stag
 			finishRequested = true
 		}
 		result = boundedToolResult(result)
-		// Fixed tool names and quoted source identifiers provide diagnostics
-		// without logging model prose, source bodies or provider credentials.
-		if window, ok := result.(sourceWindow); ok {
-			first := 0
-			if len(window.Lines) > 0 {
-				first = window.Lines[0].Number
-			}
-			log.Printf("gittok: walkthrough job=%s research_tool=%s source=%q first_line=%d lines=%d", jobID, call.Name, window.Path, first, len(window.Lines))
-		} else {
-			log.Printf("gittok: walkthrough job=%s research_tool=%s", jobID, call.Name)
-		}
-
 		encoded, err := json.Marshal(result)
 		if err != nil {
 			return Accepted{}, ErrProviderResponse

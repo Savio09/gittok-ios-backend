@@ -140,6 +140,7 @@ func TestUnfundedPricedRevisionPairMakesNoHTTPCallsOrReservations(t *testing.T) 
 }
 
 func TestPricedCorrectionExceedingReservedReviewBodyCannotPayFinalReview(t *testing.T) {
+	output := captureEngineLogs(t)
 	inv, g, original, review := engineInvestigation(t)
 	g.files["src/report.rs"] += strings.Repeat("x", 2200) + "\n"
 	for _, path := range []string{"README.md", "src/report.rs"} {
@@ -187,5 +188,8 @@ func TestPricedCorrectionExceedingReservedReviewBodyCannotPayFinalReview(t *test
 	_, _, err = engine.revise(context.Background(), "priced-oversize", inv.Snapshot(), original, revisionRejected(review), legacyPreviewFrame(inv.Repo(), inv.Snapshot().CapturedAt), &budget, func(string) {})
 	if !errors.Is(err, ErrGenerationBudget) || calls != 1 {
 		t.Fatalf("unreserved review was paid or useful rewrite never attempted: %v calls=%d", err, calls)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("revision preflight bypassed structured diagnostics: %q", output.String())
 	}
 }
