@@ -20,6 +20,8 @@ type workerEngineCalls struct {
 	disposition   string
 	receipts      map[string]*workerCallReceipt
 	turn          bool // outer accounting sequence is held by this exact worker
+
+	pendingObservations []accountingObservation // scalars from this acknowledgement only
 }
 type workerCallReceipt struct {
 	reservation          generation.Reservation
@@ -144,8 +146,7 @@ func (d *workerEngineCalls) ReservePlans(ctx context.Context, jobID string, plan
 		if err != nil {
 			if errors.Is(err, generation.ErrBudgetExceeded) {
 				d.disposition = "not_reserved"
-				if failure := w.lease.Commit(githubclient.WorkerAccounting, nil); failure != nil {
-					d.poison()
+				if failure := d.ackAccounting(); failure != nil {
 					return granted, errors.Join(err, failure)
 				}
 			} else {
@@ -268,9 +269,7 @@ func (d *workerEngineCalls) ackInventory() error {
 		d.poison()
 		return err
 	}
-	err = d.worker.lease.Commit(githubclient.WorkerAccounting, nil)
-	if err != nil {
-		d.poison()
+	if err = d.ackAccounting(); err != nil {
 		return err
 	}
 	d.before = d.after
@@ -292,6 +291,7 @@ func (d *workerEngineCalls) commitLocked(action githubclient.WorkerAction) (gith
 		if !controlCheckpointMatchesInventory(s.snapshot.Accounting, d.before) || e.Generation != q.generation || !activeExecutionState(e.State) {
 			return githubclient.CommitNotCommitted, errProbeOwner
 		}
+		var refused []int
 		for n := range e.Calls {
 			call := &e.Calls[n]
 			if call.Disposition == "planned" {
@@ -300,6 +300,7 @@ func (d *workerEngineCalls) commitLocked(action githubclient.WorkerAction) (gith
 					return githubclient.CommitNotCommitted, errControlAccountingUnreconciled
 				}
 				call.Disposition = "not_reserved"
+				refused = append(refused, n)
 			}
 		}
 		e.Generation++
@@ -313,6 +314,10 @@ func (d *workerEngineCalls) commitLocked(action githubclient.WorkerAction) (gith
 		cooldown := q.failureCooldownCandidate(&candidate, e.Terminal)
 		outcome, err := commitWorkerCandidate(s, candidate)
 		if outcome == githubclient.CommitAcknowledged {
+			for _, n := range refused {
+				call := e.Calls[n]
+				d.pendingObservations = append(d.pendingObservations, accountingObservation{ordinal: call.Ordinal, role: accountingRole(call.Role), disposition: "not_reserved", rowState: "not_reserved", revision: s.snapshot.Revision})
+			}
 			if failure := q.runtime.policy.restoreFailureUntil(canonicalAdmissionTarget(q.identity.RepoID), cooldown); failure != nil {
 				s.poisonLocked()
 				return githubclient.CommitUncertain, failure
@@ -380,6 +385,9 @@ func (d *workerEngineCalls) commitLocked(action githubclient.WorkerAction) (gith
 			return githubclient.CommitUncertain, err
 		}
 		return githubclient.CommitNotCommitted, err
+	}
+	if observation, ok := projectAccountingObservation(*call, d.after, candidate.Accounting, q.id, s.snapshot.Revision); ok {
+		d.pendingObservations = []accountingObservation{observation}
 	}
 	// A current unknown outcome is a source barrier even while its worker exits.
 	if d.disposition == "unknown" {

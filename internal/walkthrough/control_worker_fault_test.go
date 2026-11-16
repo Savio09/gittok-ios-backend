@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +21,8 @@ func TestWorkerAccountingAcknowledgementFaultNeverDispatches(t *testing.T) {
 		t.Run(string(phase), func(t *testing.T) {
 			_, source, _, _ := engineInvestigation(t)
 			var sends atomic.Int32
-			o, _ := workerFixture(t, source, nil, func(*http.Request) (*http.Response, error) { sends.Add(1); return nil, errors.New("must not send") })
+			var logs diagnosticLog
+			o, _ := workerFixture(t, source, nil, func(*http.Request) (*http.Response, error) { sends.Add(1); return nil, errors.New("must not send") }, slog.New(slog.NewJSONHandler(&logs, nil)))
 			s := o.runtime.owner.store
 			fired := false
 			s.mu.Lock()
@@ -38,6 +40,10 @@ func TestWorkerAccountingAcknowledgementFaultNeverDispatches(t *testing.T) {
 			s.unlockControl()
 			q := workerAdmit(t, o, 1)
 			waitWorkerClean(t, q)
+			records := accountingRecords(t, logs.text())
+			if len(records) != 1 || records[0]["msg"] != "walkthrough_accounting_unavailable" || records[0]["reason"] != "acknowledgement_failed" || len(q.worker.calls.pendingObservations) != 0 {
+				t.Fatalf("failed acknowledgement reported amounts: %+v", records)
+			}
 			if !fired || sends.Load() != 0 {
 				t.Fatalf("fault=%v sends=%d", fired, sends.Load())
 			}

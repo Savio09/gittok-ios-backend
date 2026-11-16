@@ -65,6 +65,7 @@ func diagnosticStage(r slog.Record) string {
 func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, started bool) []map[string]any {
 	t.Helper()
 	all := diagnosticRecords(t, text)
+	accountingRecords(t, text)
 	var records []map[string]any
 	for _, r := range all {
 		if r["execution_id"] == id {
@@ -100,6 +101,8 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 			if r["duration_ms"].(float64) < 0 {
 				t.Fatal("negative duration")
 			}
+		case "walkthrough_accounting_observed", "walkthrough_accounting_unavailable":
+			continue
 		case "walkthrough_execution_observed":
 			allowed += "control_state|reason|worker_started|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
 		default:
@@ -239,7 +242,7 @@ func TestWorkerDiagnosticsActualOutcomesStagesAndPrivacy(t *testing.T) {
 }
 
 func TestWorkerDiagnosticsBlockedHandlerRetainsOwnershipWithoutDomainLocks(t *testing.T) {
-	for _, event := range []string{"walkthrough_queued", "walkthrough_stage_completed", "walkthrough_execution_observed"} {
+	for _, event := range []string{"walkthrough_queued", "walkthrough_stage_completed", "walkthrough_accounting_observed", "walkthrough_execution_observed"} {
 		t.Run(event, func(t *testing.T) {
 			_, source, draft, review := engineInvestigation(t)
 			var logs diagnosticLog
@@ -272,6 +275,7 @@ func TestWorkerDiagnosticsBlockedHandlerRetainsOwnershipWithoutDomainLocks(t *te
 				s.unlockControl()
 				o.accountingMu.Lock()
 				o.accountingMu.Unlock()
+				_ = o.adapter.gate.Stats()
 				close(lockDone)
 			}()
 			select {
@@ -288,6 +292,9 @@ func TestWorkerDiagnosticsBlockedHandlerRetainsOwnershipWithoutDomainLocks(t *te
 			}
 			unblock()
 			waitWorkerClean(t, q)
+			if event == "walkthrough_accounting_observed" && calls.Load() != 0 {
+				t.Fatal("cancelled blocked accounting handler allowed paid dispatch")
+			}
 			if err := o.Close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
