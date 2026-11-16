@@ -86,7 +86,7 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 		isEntry         bool
 		supporting      bool
 		projectManifest bool
-		guidePriority   int // -1 means no contribution-document reservation
+		guidePriority   int // -1 means no instruction-document reservation
 	}
 
 	// Use the same manifest boundaries as the classifier. A Go source in a
@@ -245,33 +245,68 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 	return out
 }
 
-// IsContributionDocument recognizes only the consumer's exact basename family.
-// It does not establish path safety, successful acquisition or applicability.
-func IsContributionDocument(p string) bool {
-	switch strings.ToLower(path.Base(p)) {
-	case "contributing", "contributing.md", "contributing.markdown", "contributing.rst", "contributing.txt":
-		return true
+// InstructionDocumentFamily is a closed filename classification, not proof of
+// path safety, successful acquisition, guidance quality or applicability.
+type InstructionDocumentFamily string
+
+const (
+	DocumentNone         InstructionDocumentFamily = ""
+	DocumentContribution InstructionDocumentFamily = "contribution"
+	DocumentArchitecture InstructionDocumentFamily = "architecture"
+	DocumentSetup        InstructionDocumentFamily = "setup"
+	DocumentTesting      InstructionDocumentFamily = "testing"
+)
+
+// InstructionDocument recognizes only exact basenames and supported text suffixes.
+func InstructionDocument(p string) InstructionDocumentFamily {
+	base := strings.ToLower(path.Base(p))
+	ext := path.Ext(base)
+	switch ext {
+	case "", ".md", ".markdown", ".rst", ".txt":
+	default:
+		return DocumentNone
 	}
-	return false
+	switch strings.TrimSuffix(base, ext) {
+	case "contributing":
+		return DocumentContribution
+	case "architecture":
+		return DocumentArchitecture
+	case "setup":
+		return DocumentSetup
+	case "testing":
+		return DocumentTesting
+	}
+	return DocumentNone
+}
+
+// IsContributionDocument preserves the contribution-only basename contract.
+func IsContributionDocument(p string) bool {
+	return InstructionDocument(p) == DocumentContribution
 }
 
 func contributionReservationPriority(e githubclient.TreeEntry, count int, components map[string]bool, supporting bool) int {
-	if count != 1 || !IsContributionDocument(e.Path) ||
+	family := InstructionDocument(e.Path)
+	if count != 1 || family == DocumentNone ||
 		(e.Mode != "" && e.Mode != "100644" && e.Mode != "100755") ||
 		e.Path != path.Clean(e.Path) || strings.HasPrefix(e.Path, "/") {
 		return -1
 	}
+	// Any eligible CONTRIBUTING guide retains priority over the new families.
+	priority := 0
+	if family != DocumentContribution {
+		priority = 4
+	}
 	dir := path.Dir(e.Path)
 	switch dir {
 	case ".":
-		return 0
+		return priority
 	case ".github":
-		return 1
+		return priority + 1
 	case "docs":
-		return 2
+		return priority + 2
 	}
 	if _, declared := components[dir]; declared && !supporting {
-		return 3
+		return priority + 3
 	}
 	return -1
 }
@@ -330,6 +365,9 @@ func scoreTreeFile(p string) fileScore {
 	// Contribution + licensing docs.
 	if strings.HasPrefix(base, "contributing") {
 		return fileScore{score: 90 - depth, reason: "contribution guide"}
+	}
+	if family := InstructionDocument(p); family != DocumentNone && family != DocumentContribution {
+		return fileScore{score: 89 - depth, reason: "standalone instruction document"}
 	}
 	if strings.HasPrefix(base, "readme") {
 		return fileScore{score: 85 - depth, reason: "README"}

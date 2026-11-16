@@ -53,6 +53,7 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 		{"source1-builder7", false}, {"source1-builder7", true},
 		{"selection1-source2-builder8", false}, {"selection1-source2-builder8", true},
 		{"file-refusal-source3-builder9", false}, {"file-refusal-source3-builder9", true},
+		{"standalone-source3-builder10", false}, {"standalone-source3-builder10", true},
 	} {
 		predecessor, selected := tc.predecessor, tc.selected
 		name := "absent"
@@ -123,10 +124,19 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 				oldAcquisition = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/acquisition2.json"))
 				oldSource = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/source3_builder9.json"))
 				oldAnalysis = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/analysis2_builder9.json"))
-				if oldAcquisition != e.Descriptor.AcquisitionSHA256 {
-					t.Fatal("publication repair changed acquisition")
+				if oldAcquisition != sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/acquisition2.json")) {
+					t.Fatal("historical publication repair changed acquisition")
 				}
 			}
+			if predecessor == "standalone-source3-builder10" {
+				oldAcquisition = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/acquisition2.json"))
+				oldSource = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/source3_builder10.json"))
+				oldAnalysis = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/analysis2_builder10.json"))
+				if oldAcquisition == e.Descriptor.AcquisitionSHA256 {
+					t.Fatal("standalone acquisition identity reused")
+				}
+			}
+
 			if oldSource == policy || oldAnalysis == e.Descriptor.AnalysisSHA256 {
 				t.Fatal("policy did not change")
 			}
@@ -142,7 +152,12 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 			}
 			envelope.Payload.Descriptor = oldDescriptor
 			envelope.Payload.ContentKey = oldKey
-			if selected {
+			if selected && predecessor == "standalone-source3-builder10" {
+				// Literal source was acquired by the exact predecessor in an isolated
+				// baseline checkout. Never retag newly selected files into old history.
+				frozen := mustControlBytes(t, "testdata/standalone_documents_policy/worker_source3_builder10.json")
+				envelope.Payload.Analysis = artifactAnalysis{State: "snapshot", PolicySHA256: oldSource, Snapshot: frozen}
+			} else if selected {
 				var snapshot struct {
 					Payload json.RawMessage `json:"payload"`
 					SHA256  string          `json:"sha256"`
@@ -348,7 +363,7 @@ func TestContributionReservationInvestigationStillWithholdsSecretContent(t *test
 	}
 }
 
-func TestFileRefusalChangesOnlyAnalysisCompatibility(t *testing.T) {
+func TestFileRefusalHistoricalChangeOnlyAnalysisCompatibility(t *testing.T) {
 	var prior contentIdentityDescriptor
 	if err := json.Unmarshal(mustControlBytes(t, "testdata/file_refusal_policy/descriptor2.json"), &prior); err != nil {
 		t.Fatal(err)
@@ -371,8 +386,45 @@ func TestFileRefusalChangesOnlyAnalysisCompatibility(t *testing.T) {
 	if prior.AcquisitionSHA256 != sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/acquisition2.json")) || prior.AnalysisSHA256 != sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/analysis2_builder9.json")) {
 		t.Fatal("prior descriptor/preimage mismatch")
 	}
-	current.AnalysisSHA256 = prior.AnalysisSHA256
+	// Compare the publication-refusal boundary with its frozen successor;
+	// current standalone selection intentionally changes acquisition afterward.
+	repaired := current
+	repaired.AcquisitionSHA256 = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/acquisition2.json"))
+	repaired.AnalysisSHA256 = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/analysis2_builder10.json"))
+	if repaired.AnalysisSHA256 == prior.AnalysisSHA256 {
+		t.Fatal("historical repair did not change analysis")
+	}
+	repaired.AnalysisSHA256 = prior.AnalysisSHA256
+	if repaired != prior {
+		t.Fatal("historical publication refusal changed non-analysis descriptor fields")
+	}
+}
+
+func TestStandaloneDocumentsChangeOnlyAcquisitionAndAnalysisCompatibility(t *testing.T) {
+	var prior contentIdentityDescriptor
+	if err := json.Unmarshal(mustControlBytes(t, "testdata/file_refusal_policy/descriptor2.json"), &prior); err != nil {
+		t.Fatal(err)
+	}
+	// Identity, generation and presentation are unchanged across these source-only increments.
+	prior.AcquisitionSHA256 = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/acquisition2.json"))
+	prior.AnalysisSHA256 = sha256Digest(mustControlBytes(t, "testdata/standalone_documents_policy/analysis2_builder10.json"))
+	engine, err := NewEngine(engineConfig(), engineLedger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := analysis.SourceSnapshotPolicySHA256(analysis.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := engine.contentDescriptor(prior.Identity, analysis.DefaultLimits(), source, "release-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AcquisitionSHA256 == prior.AcquisitionSHA256 || current.AnalysisSHA256 == prior.AnalysisSHA256 {
+		t.Fatal("old standalone policies reused")
+	}
+	current.AcquisitionSHA256, current.AnalysisSHA256 = prior.AcquisitionSHA256, prior.AnalysisSHA256
 	if current != prior {
-		t.Fatal("publication refusal changed non-analysis descriptor fields")
+		t.Fatal("unrelated descriptor fields changed")
 	}
 }

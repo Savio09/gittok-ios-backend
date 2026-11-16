@@ -48,7 +48,7 @@ func contributionCandidates(ctx context.Context, in Input) []candidate {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if counts[f.Path] == 1 && crawler.IsContributionDocument(f.Path) {
+		if counts[f.Path] == 1 && crawler.InstructionDocument(f.Path) != crawler.DocumentNone {
 			files = append(files, f)
 		}
 	}
@@ -80,7 +80,16 @@ func contributionCandidates(ctx context.Context, in Input) []candidate {
 				continue
 			}
 		}
-		claim := apimodel.Claim{Label: "Contribution document", Source: source, Excerpt: excerpt, EvidenceStatus: apimodel.EvidenceSupported, Confidence: apimodel.Confident, Explanation: fmt.Sprintf("The document %q was present in the inspected source.", f.Path), Supports: "The presence of this named document at the cited revision.", Limit: "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability."}
+		label := "Contribution document"
+		switch crawler.InstructionDocument(f.Path) {
+		case crawler.DocumentArchitecture:
+			label = "Architecture document"
+		case crawler.DocumentSetup:
+			label = "Setup document"
+		case crawler.DocumentTesting:
+			label = "Testing document"
+		}
+		claim := apimodel.Claim{Label: label, Source: source, Excerpt: excerpt, EvidenceStatus: apimodel.EvidenceSupported, Confidence: apimodel.Confident, Explanation: fmt.Sprintf("The document %q was present in the inspected source.", f.Path), Supports: "The presence of this named document at the cited revision.", Limit: "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability."}
 		if excerpt != "" {
 			claim.Explanation = fmt.Sprintf("The inspected document %q states: %q.", f.Path, excerpt)
 			claim.Supports = "An attributed passage from this document at the cited revision."
@@ -94,11 +103,36 @@ func contributionCandidates(ctx context.Context, in Input) []candidate {
 			claim.Limit += " This is a partial read; the unread remainder was not inspected."
 		}
 		out = append(out, candidate{section: apimodel.SectionDecision, claim: claim, tier: tierPurpose, round: len(out), contribution: true})
-		if len(out) == maxContributionDocuments {
+	}
+	// Validate before choosing: refused content must not consume a document slot.
+	var selected []candidate
+	used := make([]bool, len(out))
+	families := map[crawler.InstructionDocumentFamily]bool{}
+	take := func(i int) {
+		c := out[i]
+		c.round = len(selected)
+		selected = append(selected, c)
+		used[i] = true
+		families[crawler.InstructionDocument(c.claim.Source.Ref)] = true
+	}
+	for i, c := range out {
+		if crawler.IsContributionDocument(c.claim.Source.Ref) {
+			take(i)
 			break
 		}
 	}
-	return out
+	for i, c := range out {
+		family := crawler.InstructionDocument(c.claim.Source.Ref)
+		if len(selected) < maxContributionDocuments && !families[family] && family != crawler.DocumentContribution {
+			take(i)
+		}
+	}
+	for i := range out {
+		if len(selected) < maxContributionDocuments && !used[i] {
+			take(i)
+		}
+	}
+	return selected
 }
 
 func contributionReadConsistent(f crawler.SourceFile) bool {
