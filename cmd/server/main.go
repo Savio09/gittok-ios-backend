@@ -188,6 +188,7 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 	}
 	handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories))
 	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories))
+	handle("POST /v1/walkthroughs/{id}/successor-advice", verifier.Require(stories))
 	if logger != nil {
 		return telemetry.HTTP(logger, mux, patterns...)
 	}

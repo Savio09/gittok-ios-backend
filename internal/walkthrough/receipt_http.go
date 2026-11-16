@@ -19,7 +19,11 @@ import (
 
 const durableRequestTimeout = 15 * time.Second
 
-type durableRequestInput struct{ method, key, owner, name, id string }
+type durableRequestInput struct {
+	method, key, owner, name, id string
+	advice                       bool
+	expectedGitHubID             int64
+}
 type durableRequestResult struct {
 	receipt durableReceiptResponse
 	err     error
@@ -52,6 +56,14 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	input := durableRequestInput{method: r.Method}
 	switch r.Method {
 	case http.MethodPost:
+		if input.id = r.PathValue("id"); input.id != "" {
+			if !validArtifactID(input.id) {
+				failDurableHTTP(w, 404, "Walkthrough unavailable.")
+				return
+			}
+			input.advice = true
+			break
+		}
 		input.owner, input.name = r.PathValue("owner"), r.PathValue("name")
 		if len(input.owner) > 39 || len(input.name) > 100 || !preview.ValidIdentity(input.owner, input.name) {
 			failDurableHTTP(w, 400, "Invalid repository identity.")
@@ -92,13 +104,23 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only this handler touches the request/body/writer. Ownership transfers to
 	// the task only after validated input has been copied and the body is closed.
-	if err := readDurableEmptyBody(r.Body); err != nil {
+	var bodyErr error
+	if input.advice {
+		input.expectedGitHubID, bodyErr = readSuccessorAdviceBody(r.Body)
+	} else {
+		bodyErr = readDurableEmptyBody(r.Body)
+	}
+	if err := bodyErr; err != nil {
 		task.returned()
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() {
 			failDurableHTTP(w, 408, "Request body timed out.")
 		} else {
-			failDurableHTTP(w, 400, "Expected one empty JSON object.")
+			message := "Expected one empty JSON object."
+			if input.advice {
+				message = "Expected one positive numeric repository identity."
+			}
+			failDurableHTTP(w, 400, message)
 		}
 		return
 	}
@@ -115,7 +137,11 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		raw := result.receipt.body
 		digest := sha256.Sum256(raw)
-		w.Header().Set(receiptPayloadDigestHeader, hex.EncodeToString(digest[:]))
+		header := receiptPayloadDigestHeader
+		if input.advice {
+			header = successorAdviceDigestHeader
+		}
+		w.Header().Set(header, hex.EncodeToString(digest[:]))
 		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		status := http.StatusOK
 		if input.method == http.MethodPost && activeState(result.receipt.state) {
@@ -132,6 +158,15 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *DurableService) observeRequest(task *runtimeRequest, input durableRequestInput, results chan<- durableRequestResult) {
 	defer task.returned()
+	if input.advice {
+		advice, err := s.owner.readSuccessorAdvice(task.ctx, input.id, input.expectedGitHubID)
+		var raw []byte
+		if err == nil {
+			raw, err = encodeSuccessorAdvice(advice)
+		}
+		results <- durableRequestResult{receipt: durableReceiptResponse{body: raw}, err: err}
+		return
+	}
 	id := input.id
 	if input.method == http.MethodPost {
 		begun, err := s.owner.runtime.BeginIntent(task.ctx, input.key, input.owner, input.name)

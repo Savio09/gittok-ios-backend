@@ -744,6 +744,10 @@ func (s *Service) Handler() http.Handler {
 			fail(503, "Walkthrough generation is not configured.")
 			return
 		}
+		if r.Method == http.MethodPost && r.PathValue("id") != "" {
+			fail(503, "Successor advice requires durable walkthrough history.")
+			return
+		}
 		var job Job
 		var err error
 		if r.Method == http.MethodPost {
