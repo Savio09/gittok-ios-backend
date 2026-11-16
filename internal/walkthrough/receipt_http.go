@@ -25,7 +25,7 @@ type durableRequestResult struct {
 	err     error
 }
 
-func (s *durableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -130,7 +130,7 @@ func (s *durableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *durableService) observeRequest(task *runtimeRequest, input durableRequestInput, results chan<- durableRequestResult) {
+func (s *DurableService) observeRequest(task *runtimeRequest, input durableRequestInput, results chan<- durableRequestResult) {
 	defer task.returned()
 	id := input.id
 	if input.method == http.MethodPost {

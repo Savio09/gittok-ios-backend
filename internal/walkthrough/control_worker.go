@@ -38,6 +38,13 @@ func openOfflineWorkerOwner(ctx context.Context, cfg offlineWorkerConfig, client
 	if err == nil && (engine.cfg != cfg.Admission.Engine || engine.ledger != o.ledger || engine.driver != nil) {
 		err = errIntentRequest
 	}
+	if err == nil {
+		var actual contentIdentityDescriptor
+		actual, err = engine.contentDescriptor(o.descriptor.Identity, cfg.Admission.Acquisition, cfg.Admission.SourcePolicySHA256, cfg.Admission.OperatorRevision)
+		if err == nil && actual != o.descriptor {
+			err = errIntentRequest
+		}
+	}
 	if err != nil {
 		_ = o.Close(context.Background())
 		return nil, err
