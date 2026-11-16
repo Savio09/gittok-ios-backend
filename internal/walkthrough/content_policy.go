@@ -15,7 +15,7 @@ const (
 	acquisitionPolicyVersion  = 1 // selection, UTF-8 clipping, secret filtering, component scope
 	analysisPolicyVersion     = 2 // inspection/witness schema; builder version is also included
 	generationPolicyVersion   = 3 // fitting, tools, grounding, revision, validation and pricing algorithm
-	presentationPolicyVersion = 3 // acceptance rendering, citations and visual derivation
+	presentationPolicyVersion = 4 // acceptance rendering, citations, visuals and complete receipt metadata bounds
 )
 
 // contentDescriptor is a pure compatibility builder, not cache or dispatch

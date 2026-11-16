@@ -396,13 +396,15 @@ func (e *Engine) reviewRequest(bundle Bundle, draft Draft, maxOutput int) (respo
 	return responseRequest{Instructions: reviewerInstructions, Input: []json.RawMessage{message}, MaxOutputTokens: maxOutput, Text: map[string]any{"format": map[string]any{"type": "json_schema", "name": "independent_story_review", "strict": true, "schema": reviewSchema()}}}, nil
 }
 
-// This is only a byte-width witness: every public receipt ID is exactly 32
-// lowercase hex characters. The actual jobID still owns accounting; Engine's
-// general ledger-key contract need not be narrowed to the public receipt shape.
+// These are byte-width witnesses, not receipt metadata or authority. Every
+// receipt ID is 32 hex characters, retry_until is exactly 24 UTC milliseconds
+// characters, and github_id is a positive int64. Ready responses omit reason
+// and unavailability kind. Measure the actual optional fields before either
+// semantic review; the maximum metadata adds 73 bytes to the legacy envelope.
 const legacyReadyIDSizeWitness = "00000000000000000000000000000000"
 
 func measureLegacyCandidate(frame apimodel.RepoPreview, sections []apimodel.Section) error {
 	projected := attachNarrative(frame, sections)
-	_, err := measureReadyJob(Job{ID: legacyReadyIDSizeWitness, State: "ready", Preview: &projected})
+	_, err := measureReadyJob(Job{ID: legacyReadyIDSizeWitness, State: "ready", Preview: &projected, RetryUntil: "9999-12-31T23:59:59.999Z", GitHubID: 9223372036854775807})
 	return err
 }

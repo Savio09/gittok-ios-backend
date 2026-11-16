@@ -71,12 +71,12 @@ func TestEngineLegacyRemainderGatesInitialAndCorrectedReview(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		revision, overflow bool
-		headroom           int
+		headroom           int // Includes the 73-byte maximum receipt metadata allowance.
 	}{
-		{"initial overflow", false, true, -1},
-		{"corrected overflow", true, true, 50},
-		{"initial fits near limit", false, false, 1},
-		{"corrected fits near limit", true, false, 101},
+		{"initial overflow", false, true, 72},
+		{"corrected overflow", true, true, 123},
+		{"initial fits near limit", false, false, 74},
+		{"corrected fits near limit", true, false, 174},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inv, _, initial, review := legacyRemainderInvestigation(t, maxPublicRemainderBytes-tc.headroom)
@@ -100,7 +100,7 @@ func TestEngineLegacyRemainderGatesInitialAndCorrectedReview(t *testing.T) {
 				t.Fatal(err)
 			}
 			public := storyPreview(inv.Repo(), control, inv.Snapshot().CapturedAt)
-			_, sizeErr := measureReadyJob(Job{ID: strings.Repeat("e", 32), State: "ready", Preview: &public})
+			_, sizeErr := measureReadyJob(withReadyReceiptMetadata(t, Job{ID: strings.Repeat("e", 32), State: "ready", Preview: &public}))
 			if tc.overflow != errors.Is(sizeErr, errPublicRemainderSize) {
 				t.Fatalf("wrong failing condition: %v", sizeErr)
 			}

@@ -45,12 +45,16 @@ type ServiceConfig struct {
 	TTL              time.Duration
 }
 type Job struct {
-	ID          string                `json:"id"`
-	State       string                `json:"state"`
-	Stage       string                `json:"stage,omitempty"`
-	PollAfterMS int                   `json:"poll_after_ms"`
-	Preview     *apimodel.RepoPreview `json:"preview,omitempty"`
-	Message     string                `json:"message,omitempty"`
+	ReasonCode         string                `json:"reason_code,omitempty"`
+	RetryUntil         string                `json:"retry_until,omitempty"`
+	GitHubID           int64                 `json:"github_id,omitempty"`
+	UnavailabilityKind string                `json:"unavailability_kind,omitempty"`
+	ID                 string                `json:"id"`
+	State              string                `json:"state"`
+	Stage              string                `json:"stage,omitempty"`
+	PollAfterMS        int                   `json:"poll_after_ms"`
+	Preview            *apimodel.RepoPreview `json:"preview,omitempty"`
+	Message            string                `json:"message,omitempty"`
 }
 type jobRecord struct {
 	Job
