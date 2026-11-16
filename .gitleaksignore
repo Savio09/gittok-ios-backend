@@ -126,3 +126,4 @@ dde873191110c3bfaeb5fa7063e4890ad5590c17:internal/analysis/testdata/g17/charmbra
 dde873191110c3bfaeb5fa7063e4890ad5590c17:internal/analysis/testdata/g17/charmbracelet__glow.json:sourcegraph-access-token:83
 dde873191110c3bfaeb5fa7063e4890ad5590c17:internal/analysis/testdata/g17/charmbracelet__glow.json:sourcegraph-access-token:90
 dde873191110c3bfaeb5fa7063e4890ad5590c17:internal/analysis/testdata/g17/charmbracelet__glow.json:sourcegraph-access-token:97
+0f95eb50c8b8d145da504ce1f641648f83d41c92:internal/walkthrough/testdata/successor_v1/ready.json:generic-api-key:1
