@@ -18,7 +18,7 @@ func assertComposedWorkerDiagnostics(t *testing.T, text, reason string, fake *se
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatal(err)
 		}
-		if cacheLookupEvent(t, record) != "" {
+		if cacheLookupEvent(t, record) != "" || composedReceiptRecord(t, record) {
 			continue
 		}
 		event, _ := record["msg"].(string)

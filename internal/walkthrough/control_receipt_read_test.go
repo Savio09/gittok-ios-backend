@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,7 +33,7 @@ func (s *receiptReadSource) GetRepo(ctx context.Context, owner, name string) (gi
 	}
 	return s.PublicGitHub.GetRepo(ctx, owner, name)
 }
-func receiptWorkerFixture(t *testing.T, partial bool) (*offlineAdmissionOwner, *queuedExecution, *receiptReadSource, controlOwnersFixture) {
+func receiptWorkerFixture(t *testing.T, partial bool, loggers ...*slog.Logger) (*offlineAdmissionOwner, *queuedExecution, *receiptReadSource, controlOwnersFixture) {
 	t.Helper()
 	_, source, draft, review := engineInvestigation(t)
 	if partial {
@@ -53,7 +54,7 @@ func receiptWorkerFixture(t *testing.T, partial bool) (*offlineAdmissionOwner, *
 			return engineHTTP(t, engineCall(t, "submit_story", draft, "story")), nil
 		}
 		return engineHTTP(t, engineMessage(t, review)), nil
-	})
+	}, loggers...)
 	q := workerAdmit(t, o, 1)
 	e := waitWorkerClean(t, q)
 	if e.State != executionReady || calls != 2 {
@@ -72,6 +73,16 @@ func decodeDurableReceipt(t *testing.T, response durableReceiptResponse) Job {
 	}
 	if response.state != job.State {
 		t.Fatal("response state disagrees")
+	}
+	if response.association.receiptID != job.ID || response.association.state != job.State || !validArtifactID(response.association.executionID) {
+		t.Fatal("authorized association disagrees with projection")
+	}
+	if job.State == "ready" {
+		if !validArtifactID(response.association.artifactID) {
+			t.Fatal("released artifact association missing")
+		}
+	} else if response.association.artifactID != "" {
+		t.Fatal("sanitized receipt retained artifact association")
 	}
 	return job
 }
@@ -110,6 +121,9 @@ func TestReceiptReadWorkerArtifactAndPartialUseOriginalSourceFrame(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if response.association.receiptID != intent.ID || response.association.executionID != e.ID || response.association.artifactID != e.ArtifactID {
+				t.Fatal("released attachment correlation mismatch")
+			}
 			if response.state != "ready" || !bytes.Equal(response.body, want) {
 				t.Fatalf("receipt differs from original accepted source frame: %s", response.body)
 			}
@@ -144,7 +158,7 @@ func TestReceiptReadForeignMissingCopiedOwnerDoNoArtifactOrGitHubIO(t *testing.T
 		done := make(chan error, 1)
 		go func() {
 			response, err := tc.owner.readReceipt(tc.ctx, tc.id)
-			if len(response.body) != 0 {
+			if len(response.body) != 0 || response.association != (receiptAssociation{}) {
 				done <- errors.New("denied read returned bytes")
 				return
 			}
@@ -261,7 +275,7 @@ func TestReceiptReadMalformedPrivacyTransientAndConcreteRevocationTerminal(t *te
 	}
 }
 func TestReceiptReadFinalReleaseRechecksExpiryRevocationAndCancellation(t *testing.T) {
-	for _, mode := range []string{"expiry", "revocation", "cancellation", "unrelated-revision", "deferred-cleanup"} {
+	for _, mode := range []string{"expiry", "revocation", "cancellation", "unrelated-revision", "deferred-cleanup", "attachment-change"} {
 		t.Run(mode, func(t *testing.T) {
 			o, q, source, _ := receiptWorkerFixture(t, false)
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -301,6 +315,10 @@ func TestReceiptReadFinalReleaseRechecksExpiryRevocationAndCancellation(t *testi
 				if err != nil {
 					t.Fatal(err)
 				}
+			case "attachment-change":
+				s.mu.Lock()
+				o.runtime.intentLocked(q.creator.id).Interest = "cancelled"
+				s.unlockControl()
 			case "cancellation":
 				cancel()
 			case "unrelated-revision":

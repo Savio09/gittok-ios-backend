@@ -12,8 +12,9 @@ import (
 // The consumer owns only the complete, immutable encoding. Source-bearing
 // bytes become available only at the bound gate's receipt release below.
 type durableReceiptResponse struct {
-	body  []byte
-	state string
+	body        []byte
+	state       string
+	association receiptAssociation
 }
 
 // This comparable tuple contains release authority, not mutable worker
@@ -37,10 +38,10 @@ func (o *offlineAdmissionOwner) readReceipt(ctx context.Context, id string) (dur
 	}
 	job := receiptProjection(i, o.runtime.now())
 	if job.State != "ready" {
-		return encodeDurableReceipt(job)
+		return encodeObservedReceipt(job, i)
 	}
 	if attached == nil {
-		return encodeDurableReceipt(unavailableReceipt(job, "artifact_unavailable", "terminal"))
+		return encodeObservedReceipt(unavailableReceipt(job, "artifact_unavailable", "terminal"), i)
 	}
 	a := *attached
 	restored, err := o.artifacts.Read(a.reference, a.descriptor)
@@ -114,6 +115,7 @@ func (o *offlineAdmissionOwner) readReceipt(ctx context.Context, id string) (dur
 		}
 		return durableReceiptResponse{}, err
 	}
+	encoded.association = receiptAssociation{receiptID: i.ID, state: job.State, executionID: i.ExecutionID, artifactID: a.reference.Publication.ArtifactID}
 	return encoded, nil
 }
 
@@ -200,7 +202,7 @@ func (o *offlineAdmissionOwner) receiptWithoutSource(ctx context.Context, id, re
 		}
 		job = unavailableReceipt(job, reason, kind)
 	}
-	return encodeDurableReceipt(job)
+	return encodeObservedReceipt(job, i)
 }
 func receiptProjection(i controlIntent, now time.Time) Job {
 	job := Job{ID: i.ID, State: i.State, ReasonCode: i.Reason}

@@ -68,6 +68,9 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 	accountingRecords(t, text)
 	var records []map[string]any
 	for _, r := range all {
+		if receiptDiagnosticRecord(t, r) {
+			continue
+		}
 		if r["execution_id"] == id {
 			records = append(records, r)
 		}

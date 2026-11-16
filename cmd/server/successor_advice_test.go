@@ -55,6 +55,7 @@ func TestComposedSuccessorAdviceIsBoundedSourceFreeAndObservationOnly(t *testing
 		t.Fatal(err)
 	}
 	paid, github := fake.paid.Load(), fake.github.Load()
+	beforeAssociations := len(composedReceiptRecords(t, logs.text()))
 	path := "/v1/walkthroughs/" + job.ID + "/successor-advice"
 	denied := request("POST", path, `{"expected_github_id":12}`, "", "")
 	if denied.Code != 401 {
@@ -97,6 +98,9 @@ func TestComposedSuccessorAdviceIsBoundedSourceFreeAndObservationOnly(t *testing
 	}
 	if !bytes.Equal(before, after) || fake.paid.Load() != paid || fake.github.Load() != github {
 		t.Fatal("same-identity advice performed work or mutated accounting")
+	}
+	if len(composedReceiptRecords(t, logs.text())) != beforeAssociations {
+		t.Fatal("advice emitted receipt association")
 	}
 	if !strings.Contains(logs.text(), `POST /v1/walkthroughs/{id}/successor-advice`) {
 		t.Fatal("advice missing route telemetry")

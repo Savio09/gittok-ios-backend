@@ -37,10 +37,11 @@ func TestComposedSuccessorAuthorityBindsNewNumericRepositoryAndReplays(t *testin
 		}
 		return second.provider(r)
 	})})}
+	logs := &safeLog{}
 	var app *serverApplication
 	open := func() {
 		var err error
-		app, err = openApplication(context.Background(), cfg, slog.New(slog.NewJSONHandler(&safeLog{}, nil)), opts)
+		app, err = openApplication(context.Background(), cfg, slog.New(slog.NewJSONHandler(logs, nil)), opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,6 +113,10 @@ func TestComposedSuccessorAuthorityBindsNewNumericRepositoryAndReplays(t *testin
 		t.Fatalf("versioned explicit child was not accepted: %d %s", created.Code, created.Body.String())
 	}
 	b := composedJob(t, created.Result(), created.Body.Bytes())
+	association := composedReceiptRecords(t, logs.text())[created.Header().Get("X-Request-ID")]
+	if association["receipt_id"] != b.ID || association["request_kind"] != "start" || association["receipt_state"] != b.State {
+		t.Fatal("v2 generation lost association")
+	}
 	b = waitReady(b.ID)
 	if b.ID == a.ID || b.GitHubID != 43 || b.Preview == nil || b.Preview.GitHubID != 43 || first.paid.Load() != 2 || second.paid.Load() != 2 {
 		t.Fatal("child did not bind distinct43 publication")

@@ -323,7 +323,10 @@ func TestComposedDurableAuthTelemetryCacheAndRestart(t *testing.T) {
 					t.Fatal("restart regenerated or changed frozen response")
 				}
 			}
-			if strings.Contains(restartLogs.text(), `"msg":"walkthrough_`) {
+			if len(composedReceiptRecords(t, restartLogs.text())) != 2 {
+				t.Fatal("restart missing authorized receipt observations")
+			}
+			if strings.Contains(restartLogs.text(), `"msg":"walkthrough_queued"`) || strings.Contains(restartLogs.text(), `"msg":"walkthrough_worker_started"`) {
 				t.Fatal("ready replay invented a new execution lifecycle")
 			}
 		})
@@ -369,7 +372,11 @@ func TestComposedAuthenticatedPrincipalCannotReadAnotherReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpoint, err := walkthroughService(context.Background(), cfg, preview, f.options())
+	logs := &safeLog{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	opts := f.options()
+	opts.logger = logger
+	endpoint, err := walkthroughService(context.Background(), cfg, preview, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,12 +387,16 @@ func TestComposedAuthenticatedPrincipalCannotReadAnotherReceipt(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	server := httptest.NewServer(newObservedRouter(slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, preview.service, verifier, endpoint.handler))
+	server := httptest.NewServer(newObservedRouter(logger, nil, preview.service, verifier, endpoint.handler))
 	defer server.Close()
 	owner, other := token("owner"), token("other")
 	r, raw := composedRequest(t, server, "POST", "/v1/repos/owner/project/walkthrough", owner, "principal-owned-action")
 	job, _ := awaitComposedReady(t, server, owner, composedJob(t, r, raw))
+	beforeAssociations := len(composedReceiptRecords(t, logs.text()))
 	r, raw = composedRequest(t, server, "GET", "/v1/walkthroughs/"+job.ID, other, "")
+	if len(composedReceiptRecords(t, logs.text())) != beforeAssociations {
+		t.Fatal("foreign receipt produced association")
+	}
 	if r.StatusCode != http.StatusNotFound || r.Header.Get("GitTok-Receipt-SHA256") != "" || strings.Contains(string(raw), "preview") || f.paid.Load() != 2 {
 		t.Fatalf("another principal received a receipt: %d %s", r.StatusCode, raw)
 	}

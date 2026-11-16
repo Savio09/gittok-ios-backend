@@ -15,12 +15,14 @@ import (
 
 	"github.com/Savio09/gittok-ios-backend/internal/auth"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
+	"github.com/Savio09/gittok-ios-backend/internal/telemetry"
 )
 
 const durableRequestTimeout = 15 * time.Second
 
 type durableRequestInput struct {
 	method, key, owner, name, id string
+	requestID                    string
 	advice                       bool
 	expectedGitHubID             int64
 	request                      intentRequest
@@ -54,7 +56,7 @@ func (s *DurableService) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		failDurableHTTP(w, 503, "Walkthrough generation is not configured.")
 		return
 	}
-	input := durableRequestInput{method: r.Method}
+	input := durableRequestInput{method: r.Method, requestID: telemetry.RequestID(r.Context())}
 	switch r.Method {
 	case http.MethodPost:
 		if input.id = r.PathValue("id"); input.id != "" {
@@ -195,7 +197,7 @@ func (s *DurableService) observeRequest(task *runtimeRequest, input durableReque
 				}
 				result, readErr := s.owner.readReceipt(task.ctx, id)
 				if readErr == nil {
-					results <- durableRequestResult{receipt: result}
+					results <- s.receiptResult(task, input, result, nil)
 					return
 				}
 				results <- durableRequestResult{err: readErr}
@@ -204,7 +206,7 @@ func (s *DurableService) observeRequest(task *runtimeRequest, input durableReque
 		}
 	}
 	receipt, err := s.owner.readReceipt(task.ctx, id)
-	results <- durableRequestResult{receipt: receipt, err: err}
+	results <- s.receiptResult(task, input, receipt, err)
 }
 
 func readDurableEmptyBody(body io.ReadCloser) error {
