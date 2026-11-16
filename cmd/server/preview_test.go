@@ -78,6 +78,31 @@ func previewConfig(t *testing.T, token string) config.Config {
 	return config.Config{PublicToken: token, PreviewCacheTTL: 30 * time.Minute, PreviewCacheDir: t.TempDir()}
 }
 
+func TestConfiguredPreviewCarriesEffectiveSourcePolicy(t *testing.T) {
+	for _, defaults := range []bool{true, false} {
+		cfg := previewConfig(t, "")
+		want := analysis.DefaultLimits()
+		if !defaults {
+			want.Timeout = 7 * time.Second
+			cfg.AnalysisLimits = want
+		}
+		preview, err := previewService(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := analysis.SourceSnapshotPolicySHA256(want)
+		if err != nil || preview.limits != want || preview.sourcePolicy != digest {
+			t.Fatal("effective source policy not carried with service", err)
+		}
+		narrative := want
+		narrative.Timeout = 2 * time.Minute
+		narrativeDigest, err := analysis.SourceSnapshotPolicySHA256(narrative)
+		if err != nil || preview.sourcePolicy == narrativeDigest {
+			t.Fatal("source policy conflated with narrative acquisition")
+		}
+	}
+}
+
 func get(router http.Handler, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -88,11 +113,11 @@ func get(router http.Handler, path string) *httptest.ResponseRecorder {
 // repeat, through the real router and client.
 func TestPreviewRequestEconomics(t *testing.T) {
 	api := newFakeGitHubAPI(t, nil)
-	svc, mode, err := previewService(context.Background(), previewConfig(t, ""), githubclient.WithBaseURL(api.srv.URL))
-	if err != nil || !strings.Contains(mode, "anonymous") {
-		t.Fatalf("anonymous preview service: %q %v", mode, err)
+	svc, err := previewService(context.Background(), previewConfig(t, ""), githubclient.WithBaseURL(api.srv.URL))
+	if err != nil || !strings.Contains(svc.description, "anonymous") {
+		t.Fatalf("anonymous preview service: %q %v", svc.description, err)
 	}
-	router := newRouter(nil, svc)
+	router := newRouter(nil, svc.service)
 	if rec := get(router, "/v1/repos/o%2Fr/preview"); rec.Code != 200 {
 		t.Fatalf("cold: %d %s", rec.Code, rec.Body.String())
 	}
@@ -116,11 +141,11 @@ func TestPreviewAppliesConfiguredAcquisitionLimits(t *testing.T) {
 	cfg := previewConfig(t, "")
 	cfg.AnalysisLimits = analysis.DefaultLimits()
 	cfg.AnalysisLimits.MaxAPICalls = 1
-	svc, _, err := previewService(context.Background(), cfg, githubclient.WithBaseURL(api.srv.URL))
+	svc, err := previewService(context.Background(), cfg, githubclient.WithBaseURL(api.srv.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(nil, svc)
+	router := newRouter(nil, svc.service)
 	for i := 0; i < 2; i++ {
 		if rec := get(router, "/v1/repos/o/r/preview"); rec.Code != 200 {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -134,11 +159,11 @@ func TestPreviewAppliesConfiguredAcquisitionLimits(t *testing.T) {
 
 func TestPreviewResponsesForbidIntermediaryCaching(t *testing.T) {
 	api := newFakeGitHubAPI(t, nil)
-	svc, _, err := previewService(context.Background(), previewConfig(t, ""), githubclient.WithBaseURL(api.srv.URL))
+	svc, err := previewService(context.Background(), previewConfig(t, ""), githubclient.WithBaseURL(api.srv.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(nil, svc)
+	router := newRouter(nil, svc.service)
 	for path, want := range map[string]int{
 		"/v1/repos/o%2Fr/preview":     200,
 		"/v1/repos/o/r/preview":       200,
@@ -173,20 +198,20 @@ func TestPublicCredentialStartup(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeGitHubAPI(t, tc.scopes)
-			_, mode, err := previewService(context.Background(), previewConfig(t, tc.token), githubclient.WithBaseURL(api.srv.URL))
+			svc, err := previewService(context.Background(), previewConfig(t, tc.token), githubclient.WithBaseURL(api.srv.URL))
 			if tc.fail {
 				if err == nil {
-					t.Fatalf("unsafe credential accepted (mode %q)", mode)
+					t.Fatalf("unsafe credential accepted (mode %q)", svc.description)
 				}
 				if strings.Contains(err.Error(), tc.token) {
 					t.Fatalf("startup error leaks the credential: %v", err)
 				}
 				return
 			}
-			if err != nil || !strings.Contains(mode, tc.mode) {
-				t.Fatalf("mode %q, err %v", mode, err)
+			if err != nil || !strings.Contains(svc.description, tc.mode) {
+				t.Fatalf("mode %q, err %v", svc.description, err)
 			}
-			if strings.Contains(mode, token) {
+			if strings.Contains(svc.description, token) {
 				t.Fatal("mode report leaks the credential")
 			}
 		})

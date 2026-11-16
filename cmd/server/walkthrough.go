@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/config"
@@ -11,51 +13,95 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
 
-func walkthroughService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (*walkthrough.Service, func() error, error) {
-	noop := func() error { return nil }
+// Concrete dependencies used by composition tests; production supplies only
+// its shared GitHub scheduler. No environment setting overrides transports.
+type walkthroughOptions struct {
+	github []githubclient.Option
+	engine []walkthrough.EngineOption
+}
+type walkthroughEndpoint struct {
+	handler http.Handler
+	close   func(context.Context) error
+}
+
+func walkthroughService(ctx context.Context, cfg config.Config, preview configuredPreview, opts walkthroughOptions) (walkthroughEndpoint, error) {
 	c := cfg.Walkthrough
-	if !c.Enabled {
-		return nil, noop, nil
+	mode, err := c.SelectedMode()
+	if err != nil {
+		return walkthroughEndpoint{}, err
+	}
+	if mode == config.WalkthroughDisabled {
+		return walkthroughEndpoint{handler: (*walkthrough.Service)(nil).Handler(), close: func(context.Context) error { return nil }}, nil
+	}
+	if err := c.ValidatePaths(); err != nil {
+		return walkthroughEndpoint{}, err
 	}
 	if !cfg.Auth.Enabled() || cfg.Auth.Validate() != nil {
-		return nil, noop, errors.New("walkthrough caller verification is not configured")
+		return walkthroughEndpoint{}, errors.New("walkthrough caller verification is not configured")
 	}
-	ledger, err := generation.OpenLedger(c.LedgerPath, generation.LedgerLimits{MaxWindowMicros: c.WindowBudgetMicros, WindowID: c.WindowID, MaxReservations: 1024}, time.Now)
+	if ctx == nil || ctx.Err() != nil || preview.service == nil || preview.limits.Validate() != nil {
+		return walkthroughEndpoint{}, errors.New("walkthrough source configuration unavailable")
+	}
+	options := append([]githubclient.Option{githubclient.WithUserAgent("gittok-walkthrough")}, opts.github...)
+	client, err := githubclient.NewPublic(cfg.PublicToken, options...)
 	if err != nil {
-		return nil, noop, errors.New("spending ledger unavailable; explicit initialization or reconciliation is required")
-	}
-	fail := func(message string) (*walkthrough.Service, func() error, error) {
-		ledger.Close()
-		return nil, noop, errors.New(message)
-	}
-	engine, err := walkthrough.NewEngine(c.Engine, ledger)
-	if err != nil {
-		return fail("model generation settings are invalid")
-	}
-	opts = append([]githubclient.Option{githubclient.WithUserAgent("gittok-walkthrough")}, opts...)
-	client, err := githubclient.NewPublic(cfg.PublicToken, opts...)
-	if err != nil {
-		return fail("walkthrough public GitHub credential rejected")
+		return walkthroughEndpoint{}, errors.New("walkthrough public GitHub credential rejected")
 	}
 	verify, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err = client.VerifyCredential(verify)
 	cancel()
 	if err != nil {
-		return fail("walkthrough public GitHub credential verification failed")
+		return walkthroughEndpoint{}, errors.New("walkthrough public GitHub credential verification failed")
 	}
-	limits := cfg.AnalysisLimits
+	limits := preview.limits
 	limits.Timeout = 2 * time.Minute
+	ledgerLimits := generation.LedgerLimits{MaxWindowMicros: c.WindowBudgetMicros, WindowID: c.WindowID, MaxReservations: 1024}
+	if mode == config.WalkthroughDurable {
+		service, err := walkthrough.OpenDurableService(ctx, walkthrough.DurableConfig{LedgerPath: c.LedgerPath, ArtifactPath: c.ArtifactPath, ControlPath: c.ControlPath, LedgerLimits: ledgerLimits, Engine: c.Engine, Acquisition: limits, Admission: c.AdmissionLimits, Visibility: githubclient.DefaultVisibilityLimits(), MaxJobs: 64, Workers: 1, QueueTimeout: 30 * time.Second, SourcePolicySHA256: preview.sourcePolicy, OperatorRevision: c.OperatorRevision}, client, preview.service, opts.engine...)
+		if err != nil {
+			return walkthroughEndpoint{}, errors.New("durable walkthrough stores or policy unavailable; offline administration may be required")
+		}
+		return walkthroughEndpoint{handler: service.Handler(), close: service.Close}, nil
+	}
+	ledger, err := generation.OpenLedger(c.LedgerPath, ledgerLimits, time.Now)
+	if err != nil {
+		return walkthroughEndpoint{}, errors.New("spending ledger unavailable; explicit initialization or reconciliation is required")
+	}
+	fail := func(message string) (walkthroughEndpoint, error) {
+		_ = ledger.Close()
+		return walkthroughEndpoint{}, errors.New(message)
+	}
+	engine, err := walkthrough.NewEngine(c.Engine, ledger, opts.engine...)
+	if err != nil {
+		return fail("model generation settings are invalid")
+	}
 	service, err := walkthrough.NewService(client, engine, walkthrough.ServiceConfig{RequireIdentity: true, AdmissionLimits: c.AdmissionLimits, Limits: limits, JournalPath: c.JournalPath, MaxJobs: 64, TTL: 30 * time.Minute})
 	if err != nil {
 		return fail("walkthrough journal unavailable")
 	}
-	cleanup := func() error {
-		first := service.Close()
-		second := ledger.Close()
-		if first != nil {
-			return first
+	// Only physical legacy completion can advance to ledger close. A timed-out
+	// caller leaves this one cleanup running and may wait again later.
+	var once sync.Once
+	done := make(chan struct{})
+	var closeErr error
+	closeOwned := func(ctx context.Context) error {
+		if ctx == nil {
+			return errors.New("walkthrough shutdown context required")
 		}
-		return second
+		once.Do(func() {
+			go func() { closeErr = service.Close(); closeErr = errors.Join(closeErr, ledger.Close()); close(done) }()
+		})
+		select {
+		case <-done:
+			return closeErr
+		default:
+		}
+		select {
+		case <-done:
+			return closeErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	return service, cleanup, nil
+	return walkthroughEndpoint{handler: service.Handler(), close: closeOwned}, nil
 }

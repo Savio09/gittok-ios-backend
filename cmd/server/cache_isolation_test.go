@@ -47,8 +47,8 @@ func TestPreviewCacheIsolationPreservesChargedLedger(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				cfg := config.Config{PreviewCacheDir: dir, PreviewCacheTTL: time.Minute, Walkthrough: config.Walkthrough{Enabled: enabled, LedgerPath: path}}
-				if _, _, err := previewService(context.Background(), cfg); err == nil {
+				cfg := config.Config{PreviewCacheDir: dir, PreviewCacheTTL: time.Minute, Walkthrough: config.Walkthrough{Mode: map[bool]config.WalkthroughMode{false: config.WalkthroughDisabled, true: config.WalkthroughLegacy}[enabled], LedgerPath: path}}
+				if _, err := previewService(context.Background(), cfg); err == nil {
 					t.Error("cache overlap accepted")
 				}
 				for suffix, want := range before {
@@ -69,7 +69,7 @@ func TestPreviewCacheIsolationPreservesChargedLedger(t *testing.T) {
 func TestPreviewCacheIsolationRefusesBeforeCreatingDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "absent", "cache")
 	cfg := config.Config{PreviewCacheDir: dir, PreviewCacheTTL: time.Minute, Walkthrough: config.Walkthrough{JournalPath: filepath.Join(dir, ".tmp-journal")}}
-	if _, _, err := previewService(context.Background(), cfg); err == nil {
+	if _, err := previewService(context.Background(), cfg); err == nil {
 		t.Fatal("absent overlap accepted")
 	}
 	if _, err := os.Lstat(filepath.Dir(dir)); !os.IsNotExist(err) {
@@ -102,7 +102,7 @@ func TestPreviewCacheIsolationProtectsInactiveStorageAndFinalSymlink(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := previewService(context.Background(), cfg); err == nil {
+			if _, err := previewService(context.Background(), cfg); err == nil {
 				t.Fatal("unsafe cache startup accepted")
 			}
 			for _, suffix := range []string{"", ".lock", ".pending"} {

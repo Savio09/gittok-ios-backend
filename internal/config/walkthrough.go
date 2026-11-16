@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -12,18 +13,26 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
 
+type WalkthroughMode string
+
+const (
+	WalkthroughDisabled WalkthroughMode = "disabled"
+	WalkthroughLegacy   WalkthroughMode = "legacy"
+	WalkthroughDurable  WalkthroughMode = "durable"
+)
+
 // Walkthrough is opt-in: configuring a key alone cannot silently start paid
 // work. Accounting must already exist from the operator's explicit init step.
 type Walkthrough struct {
-	Enabled         bool
+	Mode            WalkthroughMode
 	AdmissionLimits walkthrough.AdmissionLimits
 	Engine          walkthrough.EngineConfig
 	LedgerPath      string
 	JournalPath     string
-	// These optional literals protect future/inactive stores from preview cache
-	// eviction. They do not select a durable service or open either store.
+	// Explicit paths remain available for cache isolation even when disabled.
 	ArtifactPath       string
 	ControlPath        string
+	OperatorRevision   string
 	WindowID           string
 	WindowBudgetMicros int64
 }
@@ -33,14 +42,28 @@ func loadWalkthrough() (Walkthrough, error) {
 		LedgerPath: os.Getenv("WALKTHROUGH_LEDGER_PATH"), JournalPath: os.Getenv("WALKTHROUGH_JOURNAL_PATH"),
 		ArtifactPath: os.Getenv("WALKTHROUGH_ARTIFACT_PATH"), ControlPath: os.Getenv("WALKTHROUGH_CONTROL_PATH"),
 	}
-	raw := os.Getenv("WALKTHROUGH_ENABLED")
-	if raw == "" || raw == "false" {
+	raw, old := os.Getenv("WALKTHROUGH_MODE"), os.Getenv("WALKTHROUGH_ENABLED")
+	if raw != "" && old != "" {
+		return c, fmt.Errorf("set only one walkthrough mode selector")
+	}
+	c.Mode = WalkthroughMode(raw)
+	if raw == "" {
+		switch old {
+		case "", "false":
+			c.Mode = WalkthroughDisabled
+		case "true":
+			c.Mode = WalkthroughLegacy
+		default:
+			return c, fmt.Errorf("WALKTHROUGH_ENABLED must be true or false")
+		}
+	}
+	if _, err := c.SelectedMode(); err != nil {
+		return c, err
+	}
+	if c.Mode == WalkthroughDisabled {
 		return c, nil
 	}
-	if raw != "true" {
-		return c, fmt.Errorf("WALKTHROUGH_ENABLED must be true or false")
-	}
-	c.Enabled = true
+	c.OperatorRevision = os.Getenv("WALKTHROUGH_POLICY_REVISION")
 	required := func(name string) (string, error) {
 		v := os.Getenv(name)
 		if strings.TrimSpace(v) == "" || strings.IndexFunc(v, unicode.IsControl) >= 0 {
@@ -67,22 +90,23 @@ func loadWalkthrough() (Walkthrough, error) {
 	if c.LedgerPath, err = required("WALKTHROUGH_LEDGER_PATH"); err != nil {
 		return Walkthrough{}, err
 	}
-	if c.JournalPath, err = required("WALKTHROUGH_JOURNAL_PATH"); err != nil {
-		return Walkthrough{}, err
-	}
-	for _, p := range []string{c.LedgerPath, c.JournalPath} {
-		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-			return Walkthrough{}, fmt.Errorf("walkthrough control paths must be clean absolute file paths")
+	if c.Mode == WalkthroughLegacy {
+		if c.JournalPath, err = required("WALKTHROUGH_JOURNAL_PATH"); err != nil {
+			return c, err
+		}
+	} else {
+		if c.ArtifactPath, err = required("WALKTHROUGH_ARTIFACT_PATH"); err != nil {
+			return c, err
+		}
+		if c.ControlPath, err = required("WALKTHROUGH_CONTROL_PATH"); err != nil {
+			return c, err
+		}
+		if c.OperatorRevision, err = required("WALKTHROUGH_POLICY_REVISION"); err != nil {
+			return c, err
 		}
 	}
-	controls := map[string]bool{}
-	for _, p := range []string{c.LedgerPath, c.JournalPath} {
-		for _, suffix := range []string{"", ".lock", ".pending"} {
-			if controls[p+suffix] {
-				return Walkthrough{}, fmt.Errorf("walkthrough control paths must be distinct")
-			}
-			controls[p+suffix] = true
-		}
+	if err := c.ValidatePaths(); err != nil {
+		return c, err
 	}
 	if c.WindowID, err = required("WALKTHROUGH_WINDOW_ID"); err != nil {
 		return Walkthrough{}, err
@@ -176,4 +200,76 @@ func loadWalkthrough() (Walkthrough, error) {
 		return Walkthrough{}, err
 	}
 	return c, nil
+}
+
+// SelectedMode treats a zero programmatic configuration as disabled.
+func (c Walkthrough) SelectedMode() (WalkthroughMode, error) {
+	switch c.Mode {
+	case "", WalkthroughDisabled:
+		return WalkthroughDisabled, nil
+	case WalkthroughLegacy, WalkthroughDurable:
+		return c.Mode, nil
+	default:
+		return "", fmt.Errorf("WALKTHROUGH_MODE must be disabled, legacy or durable")
+	}
+}
+
+// ValidatePaths validates only the selected owner; cache isolation separately
+// protects all explicit inactive paths before any cache mutation.
+func (c Walkthrough) ValidatePaths() error {
+	mode, err := c.SelectedMode()
+	if err != nil {
+		return err
+	}
+	if mode == WalkthroughDisabled {
+		return nil
+	}
+	paths := []string{c.LedgerPath}
+	if mode == WalkthroughLegacy {
+		if c.ArtifactPath != "" || c.ControlPath != "" || c.OperatorRevision != "" {
+			return fmt.Errorf("durable settings require durable mode")
+		}
+		paths = append(paths, c.JournalPath)
+	} else {
+		if c.JournalPath != "" {
+			return fmt.Errorf("durable mode cannot open a legacy journal")
+		}
+		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`).MatchString(c.OperatorRevision) {
+			return fmt.Errorf("WALKTHROUGH_POLICY_REVISION is invalid")
+		}
+		paths = append(paths, c.ControlPath, c.ArtifactPath)
+	}
+	for _, path := range paths {
+		if len(path) > 4096 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+			return fmt.Errorf("walkthrough control paths must be clean absolute paths")
+		}
+	}
+	// Reuse the read-only location comparison for aliases and absent suffixes.
+	var locations []isolationLocation
+	for _, base := range paths[:2] {
+		for _, suffix := range []string{"", ".lock", ".pending"} {
+			loc, err := isolationLocations(base + suffix)
+			if err != nil {
+				return fmt.Errorf("walkthrough storage paths cannot be resolved")
+			}
+			for _, previous := range locations {
+				if isolationContains(previous, loc) || isolationContains(loc, previous) {
+					return fmt.Errorf("walkthrough storage paths must be separate")
+				}
+			}
+			locations = append(locations, loc)
+		}
+	}
+	if mode == WalkthroughDurable {
+		dir, err := isolationLocations(c.ArtifactPath)
+		if err != nil {
+			return fmt.Errorf("walkthrough artifact path cannot be resolved")
+		}
+		for _, loc := range locations {
+			if isolationContains(dir, loc) || isolationContains(loc, dir) {
+				return fmt.Errorf("walkthrough storage paths must be separate")
+			}
+		}
+	}
+	return nil
 }

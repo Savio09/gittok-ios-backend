@@ -113,7 +113,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if cfg.Walkthrough.Enabled && !cfg.Auth.Enabled() {
+	if cfg.Walkthrough.Mode != WalkthroughDisabled && !cfg.Auth.Enabled() {
 		return Config{}, fmt.Errorf("walkthrough generation requires CLERK_ISSUER or WALKTHROUGH_OPERATOR_TOKEN")
 	}
 	return cfg, nil

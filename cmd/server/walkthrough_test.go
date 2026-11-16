@@ -31,11 +31,11 @@ func TestWalkthroughRoutesExplicitlyUnavailableWithoutProvider(t *testing.T) {
 	}
 }
 func TestWalkthroughDisabledBootDoesNotInitializeAccounting(t *testing.T) {
-	svc, cleanup, err := walkthroughService(context.Background(), config.Config{})
-	if err != nil || svc != nil || cleanup == nil {
+	svc, err := walkthroughService(context.Background(), config.Config{}, configuredPreview{}, walkthroughOptions{})
+	if err != nil || svc.handler == nil || svc.close == nil {
 		t.Fatal("disabled service failed", err)
 	}
-	if err := cleanup(); err != nil {
+	if err := svc.close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }

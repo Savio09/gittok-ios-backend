@@ -32,55 +32,85 @@ func main() {
 	if err != nil {
 		log.Fatalf("gittok: invalid configuration: %v", err)
 	}
+	if err := serveApplication(cfg); err != nil {
+		log.Fatalf("gittok: %v", err)
+	}
+}
 
-	callerVerifier, err := auth.New(cfg.Auth, nil)
+// Cleanup runs before main can exit. Close's deadline bounds the caller, not
+// the physical work; an unresolved owner retains its dependencies.
+type serverApplication struct {
+	server           *http.Server
+	scheduler        *githubclient.Scheduler
+	closeWalkthrough func(context.Context) error
+}
+
+func (a *serverApplication) close(ctx context.Context) error {
+	if err := a.closeWalkthrough(ctx); err != nil {
+		return err
+	}
+	// This refuses new scheduling; it is not a join of cancelled preview I/O.
+	a.scheduler.Close()
+	return nil
+}
+func serveApplication(cfg config.Config) error {
+	app, err := openApplication(context.Background(), cfg, slog.New(slog.NewJSONHandler(os.Stdout, nil)), walkthroughOptions{})
 	if err != nil {
-		log.Fatal("gittok: authentication configuration rejected")
+		return err
+	}
+	return app.serve()
+}
+
+func (a *serverApplication) serve() error {
+	runErr := run(a.server)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(runErr, a.close(ctx))
+}
+func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger, opts walkthroughOptions) (_ *serverApplication, err error) {
+	if ctx == nil || ctx.Err() != nil {
+		return nil, errors.New("server startup context is not active")
+	}
+	if err = cfg.Walkthrough.ValidatePaths(); err != nil {
+		return nil, err
+	}
+	mode, err := cfg.Walkthrough.SelectedMode()
+	if err != nil {
+		return nil, err
+	}
+	if mode != config.WalkthroughDisabled && !cfg.Auth.Enabled() {
+		return nil, errors.New("walkthrough caller verification is not configured")
+	}
+	verifier, err := auth.New(cfg.Auth, nil)
+	if err != nil {
+		return nil, errors.New("authentication configuration rejected")
 	}
 	scheduler, err := githubclient.NewScheduler(githubclient.DefaultScheduleLimits())
 	if err != nil {
-		log.Fatal("gittok: invalid GitHub scheduling configuration")
-	}
-	defer scheduler.Close()
-	previewSvc, mode, err := previewService(context.Background(), cfg, githubclient.WithScheduler(scheduler))
-	if err != nil {
-		log.Fatalf("gittok: preview service: %v", err)
-	}
-	log.Printf("gittok: previews: %s", mode)
-	// previewService has verified this same public-only credential at startup.
-	// Discovery also checks scopes on every response; the broad legacy token
-	// must never be used for public discovery.
-	discoveryClient, err := githubclient.NewPublic(cfg.PublicToken, githubclient.WithUserAgent("gittok-discovery"), githubclient.WithScheduler(scheduler))
-	if err != nil {
-		log.Fatal("gittok: public discovery credential rejected")
-	}
-	feedSvc := feed.NewPublicDiscoveryService(discoveryClient, 10*time.Minute)
-	walkthroughSvc, closeWalkthrough, err := walkthroughService(context.Background(), cfg, githubclient.WithScheduler(scheduler))
-	if err != nil {
-		log.Fatalf("gittok: walkthrough service: %v", err)
+		return nil, err
 	}
 	defer func() {
-		if err := closeWalkthrough(); err != nil {
-			log.Print("gittok: walkthrough control state could not be closed cleanly")
+		if err != nil {
+			scheduler.Close()
 		}
 	}()
-	if walkthroughSvc == nil {
-		log.Print("gittok: walkthrough generation disabled")
-	} else {
-		log.Print("gittok: source walkthrough generation enabled; single bounded worker")
+	// The scheduler is bound last so injected clients cannot replace ownership.
+	opts.github = append(append([]githubclient.Option(nil), opts.github...), githubclient.WithScheduler(scheduler))
+	preview, err := previewService(ctx, cfg, opts.github...)
+	if err != nil {
+		return nil, err
 	}
-
-	srv := &http.Server{
-		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           newObservedRouter(slog.New(slog.NewJSONHandler(os.Stdout, nil)), feedSvc, previewSvc, callerVerifier, walkthroughSvc),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		IdleTimeout:       60 * time.Second,
+	discovery, err := githubclient.NewPublic(cfg.PublicToken, append([]githubclient.Option{githubclient.WithUserAgent("gittok-discovery")}, opts.github...)...)
+	if err != nil {
+		return nil, errors.New("public discovery credential rejected")
 	}
-
-	if err := run(srv); err != nil {
-		log.Fatalf("gittok: %v", err)
+	stories, err := walkthroughService(ctx, cfg, preview, opts)
+	if err != nil {
+		return nil, err
 	}
+	server := &http.Server{Addr: ":" + strconv.Itoa(cfg.Port), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	log.Printf("gittok: previews: %s; walkthrough mode: %s", preview.description, mode)
+	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close}, nil
 }
 
 // run starts srv and blocks until an interrupt or terminate signal arrives,
@@ -106,28 +136,36 @@ func run(srv *http.Server) error {
 		log.Print("gittok: shutdown signal received")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return errors.New("graceful shutdown failed: " + err.Error())
+		if err := shutdownHTTP(shutdownCtx, srv); err != nil {
+			return err
 		}
-		log.Print("gittok: stopped")
+		log.Print("gittok: HTTP acceptance stopped")
 		return nil
 	}
+}
+
+// Shutdown closes acceptance/connections, not arbitrary background work.
+func shutdownHTTP(ctx context.Context, srv *http.Server) error {
+	if err := srv.Shutdown(ctx); err != nil {
+		return errors.Join(err, srv.Close())
+	}
+	return nil
 }
 
 // newRouter builds the HTTP handler for the backend: the operational health
 // check, v1 feed and on-demand preview. Further v1 endpoints (profile, events) are
 // added in later tickets.
-func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, storyServices ...*walkthrough.Service) http.Handler {
-	return newAuthenticatedRouter(feedSvc, previewSvc, nil, storyServices...)
+func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, storyHandlers ...http.Handler) http.Handler {
+	return newAuthenticatedRouter(feedSvc, previewSvc, nil, storyHandlers...)
 }
 
-func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyServices ...*walkthrough.Service) http.Handler {
-	return newObservedRouter(nil, feedSvc, previewSvc, verifier, storyServices...)
+func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouter(nil, feedSvc, previewSvc, verifier, storyHandlers...)
 }
 
 // newObservedRouter keeps the diagnostic route allowlist tied to registrations.
 // A nil logger leaves diagnostics off for callers using the plain test router.
-func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyServices ...*walkthrough.Service) http.Handler {
+func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -143,16 +181,23 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 	}
 	handle("GET /v1/repos/{id}/preview", previewSvc.Handler())
 	handle("GET /v1/repos/{owner}/{name}/preview", previewSvc.Handler())
-	var stories *walkthrough.Service
-	if len(storyServices) > 0 {
-		stories = storyServices[0]
+	stories := (*walkthrough.Service)(nil).Handler()
+	if len(storyHandlers) > 0 && storyHandlers[0] != nil {
+		stories = storyHandlers[0]
 	}
-	handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories.Handler()))
-	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories.Handler()))
+	handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories))
+	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories))
 	if logger != nil {
 		return telemetry.HTTP(logger, mux, patterns...)
 	}
 	return mux
+}
+
+type configuredPreview struct {
+	service      *analysis.Service
+	sourcePolicy string
+	limits       analysis.Limits
+	description  string
 }
 
 // previewService builds the public preview service from its own credential
@@ -160,44 +205,48 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 // credential is checked for family and verified once at startup; an unsafe or
 // rejected one is an error, never a fallback to anonymous access. The returned
 // description of the operating mode never contains the credential.
-func previewService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (*analysis.Service, string, error) {
+func previewService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (configuredPreview, error) {
 	dir, err := cfg.ValidatedPreviewCacheDir()
 	if err != nil {
-		return nil, "", err
+		return configuredPreview{}, err
 	}
 	opts = append([]githubclient.Option{githubclient.WithUserAgent("gittok-preview")}, opts...)
 	client, err := githubclient.NewPublic(cfg.PublicToken, opts...)
 	if err != nil {
-		return nil, "", fmt.Errorf("GITHUB_PUBLIC_TOKEN rejected: %w", err)
+		return configuredPreview{}, fmt.Errorf("GITHUB_PUBLIC_TOKEN rejected: %w", err)
 	}
 	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := client.VerifyCredential(vctx); err != nil {
-		return nil, "", fmt.Errorf("GITHUB_PUBLIC_TOKEN could not be verified as a no-scope public credential: %w", err)
+		return configuredPreview{}, fmt.Errorf("GITHUB_PUBLIC_TOKEN could not be verified as a no-scope public credential: %w", err)
 	}
 	svc, err := analysis.NewPublicServiceFromClient(client)
 	if err != nil {
-		return nil, "", err
+		return configuredPreview{}, err
 	}
 	analysisLimits := cfg.AnalysisLimits
 	if analysisLimits == (analysis.Limits{}) {
 		analysisLimits = analysis.DefaultLimits()
 	}
 	if err := svc.UseLimits(analysisLimits); err != nil {
-		return nil, "", fmt.Errorf("analysis limits: %w", err)
+		return configuredPreview{}, fmt.Errorf("analysis limits: %w", err)
 	}
 	limits := analysis.DefaultCacheLimits()
 	limits.TTL = cfg.PreviewCacheTTL
 	cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)
 	if err != nil {
-		return nil, "", fmt.Errorf("preview cache: %w", err)
+		return configuredPreview{}, fmt.Errorf("preview cache: %w", err)
 	}
 	svc.UseCache(cache)
+	policy, err := analysis.SourceSnapshotPolicySHA256(analysisLimits)
+	if err != nil {
+		return configuredPreview{}, err
+	}
 	access := "public-only token (classic PAT, no OAuth scopes) verified"
 	if client.Mode() == "anonymous" {
 		access = "anonymous GitHub access (60 requests/hour per outbound IP, shared on hosted platforms; set GITHUB_PUBLIC_TOKEN before a demo)"
 	}
-	return svc, fmt.Sprintf("%s; analysis %s, %d files / %d API attempts; cache %s, TTL %s, %d entries / %d MiB", access, analysisLimits.Timeout, analysisLimits.MaxFiles, analysisLimits.MaxAPICalls, dir, limits.TTL, limits.MaxEntries, limits.MaxBytes>>20), nil
+	return configuredPreview{service: svc, sourcePolicy: policy, limits: analysisLimits, description: fmt.Sprintf("%s; analysis %s, %d files / %d API attempts; cache %s, TTL %s, %d entries / %d MiB", access, analysisLimits.Timeout, analysisLimits.MaxFiles, analysisLimits.MaxAPICalls, dir, limits.TTL, limits.MaxEntries, limits.MaxBytes>>20)}, nil
 }
 
 // handleHealthz reports that the process is up and able to serve requests.

@@ -183,7 +183,7 @@ func TestLoadRetainsInactivePathsForCacheIsolationOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Walkthrough.Enabled || cfg.Walkthrough.Engine.APIKey != "" || cfg.Walkthrough.Engine.Model != "" {
+	if cfg.Walkthrough.Mode != WalkthroughDisabled || cfg.Walkthrough.Engine.APIKey != "" || cfg.Walkthrough.Engine.Model != "" {
 		t.Fatal("safety paths enabled generation or loaded provider settings")
 	}
 	if cfg.Walkthrough.LedgerPath == "" || cfg.Walkthrough.JournalPath == "" || cfg.Walkthrough.ControlPath == "" || cfg.Walkthrough.ArtifactPath == "" {
