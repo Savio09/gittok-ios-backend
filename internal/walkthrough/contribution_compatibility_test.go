@@ -52,6 +52,7 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 	}{
 		{"source1-builder7", false}, {"source1-builder7", true},
 		{"selection1-source2-builder8", false}, {"selection1-source2-builder8", true},
+		{"file-refusal-source3-builder9", false}, {"file-refusal-source3-builder9", true},
 	} {
 		predecessor, selected := tc.predecessor, tc.selected
 		name := "absent"
@@ -116,6 +117,14 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 				oldAnalysis = sha256Digest(mustControlBytes(t, "testdata/contribution_selection_policy/analysis2_builder8.json"))
 				if oldAcquisition == e.Descriptor.AcquisitionSHA256 {
 					t.Fatal("selection acquisition policy did not change")
+				}
+			}
+			if predecessor == "file-refusal-source3-builder9" {
+				oldAcquisition = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/acquisition2.json"))
+				oldSource = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/source3_builder9.json"))
+				oldAnalysis = sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/analysis2_builder9.json"))
+				if oldAcquisition != e.Descriptor.AcquisitionSHA256 {
+					t.Fatal("publication repair changed acquisition")
 				}
 			}
 			if oldSource == policy || oldAnalysis == e.Descriptor.AnalysisSHA256 {
@@ -202,6 +211,7 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
+			controlBytes := mustControlBytes(t, f.path)
 			holds := reopened.runtime.owner.store.accountingBarriers.GlobalKeys()
 			if len(holds) != 1 {
 				t.Fatal("unknown accounting barrier lost")
@@ -233,7 +243,7 @@ func TestContributionPolicyUpgradeRetainsOldSelectedAndAbsentReceiptHistory(t *t
 				assertReceiptDigest(t, rec)
 			}
 			after, _ := reopened.runtime.owner.store.Snapshot()
-			if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(holds, reopened.runtime.owner.store.accountingBarriers.GlobalKeys()) || !bytes.Equal(financial, controlLedgerBytes(t, f.ledgerPath)) || !bytes.Equal(oldArtifact, mustControlBytes(t, artifactPath)) || forbidden.Load() != 0 || calls.Load() != 2 {
+			if !bytes.Equal(controlBytes, mustControlBytes(t, f.path)) || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(holds, reopened.runtime.owner.store.accountingBarriers.GlobalKeys()) || !bytes.Equal(financial, controlLedgerBytes(t, f.ledgerPath)) || !bytes.Equal(oldArtifact, mustControlBytes(t, artifactPath)) || forbidden.Load() != 0 || calls.Load() != 2 {
 				t.Fatal("old key changed history, bytes, charges or caused work")
 			}
 		})
@@ -335,5 +345,34 @@ func TestContributionReservationInvestigationStillWithholdsSecretContent(t *test
 	}
 	if count != 1 {
 		t.Fatal("withheld guide was retried", count)
+	}
+}
+
+func TestFileRefusalChangesOnlyAnalysisCompatibility(t *testing.T) {
+	var prior contentIdentityDescriptor
+	if err := json.Unmarshal(mustControlBytes(t, "testdata/file_refusal_policy/descriptor2.json"), &prior); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(engineConfig(), engineLedger(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := analysis.SourceSnapshotPolicySHA256(analysis.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := engine.contentDescriptor(prior.Identity, analysis.DefaultLimits(), source, "release-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AnalysisSHA256 == prior.AnalysisSHA256 {
+		t.Fatal("old analysis identity reused")
+	}
+	if prior.AcquisitionSHA256 != sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/acquisition2.json")) || prior.AnalysisSHA256 != sha256Digest(mustControlBytes(t, "testdata/file_refusal_policy/analysis2_builder9.json")) {
+		t.Fatal("prior descriptor/preimage mismatch")
+	}
+	current.AnalysisSHA256 = prior.AnalysisSHA256
+	if current != prior {
+		t.Fatal("publication refusal changed non-analysis descriptor fields")
 	}
 }

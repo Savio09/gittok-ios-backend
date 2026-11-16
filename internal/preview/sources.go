@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/corpus"
 	"github.com/Savio09/gittok-ios-backend/internal/crawler"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 )
@@ -45,16 +46,22 @@ func fileSource(in Input, w crawler.Witness) (apimodel.Source, string, error) {
 	}
 	source := apimodel.Source{Kind: apimodel.SourceFile, Ref: w.Path, URL: repoURL(in.Repo) + "/blob/" + in.Inspection.Revision.Ref + "/" + strings.Join(segments, "/")}
 	var content string
-	found := false
+	matches := 0
 	for _, f := range in.Inspection.Files {
 		if f.Path == w.Path {
 			content = f.Content
-			found = true
-			break
+			matches++
 		}
 	}
-	if !found {
-		return apimodel.Source{}, "", fmt.Errorf("unread file")
+	for _, unavailable := range in.Inspection.Unavailable {
+		if unavailable.Path == w.Path {
+			return apimodel.Source{}, "", fmt.Errorf("conflicting file evidence")
+		}
+	}
+	// Every file-backed claim requires one unambiguous acquired record. Check
+	// all retained bytes before authorizing even a presence-only citation.
+	if matches != 1 || corpus.Secretish(w.Path, content) {
+		return apimodel.Source{}, "", fmt.Errorf("unavailable file evidence")
 	}
 	// Span witnesses and field witnesses carrying a crawler-verified declaration
 	// location are rendered with lines; other fields cite the whole file.

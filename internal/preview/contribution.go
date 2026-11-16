@@ -68,7 +68,7 @@ func contributionCandidates(ctx context.Context, in Input) []candidate {
 			return nil
 		}
 		// A whole-file reference deliberately has no span; empty documents cannot
-		// supply a zero-length quote. fileSource still checks path/ref/read presence.
+		// supply a zero-length quote. fileSource also checks path/ref, unique read evidence and content refusal.
 		source, _, err := fileSource(in, crawler.Witness{Path: f.Path})
 		if err != nil {
 			continue
