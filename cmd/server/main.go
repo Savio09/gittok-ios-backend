@@ -95,7 +95,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		}
 	}()
 	// The scheduler is bound last so injected clients cannot replace ownership.
-	opts.github = append(append([]githubclient.Option(nil), opts.github...), githubclient.WithScheduler(scheduler))
+	opts.github = append(append([]githubclient.Option(nil), opts.github...), githubclient.WithScheduler(scheduler), githubclient.WithHTTPDiagnostics(logger))
 	preview, err := previewService(ctx, cfg, opts.github...)
 	if err != nil {
 		return nil, err

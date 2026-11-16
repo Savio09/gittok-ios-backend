@@ -19,7 +19,7 @@ func assertComposedWorkerDiagnostics(t *testing.T, text, reason string, fake *se
 			t.Fatal(err)
 		}
 		event, _ := record["msg"].(string)
-		if event == "http_request_completed" {
+		if event == "http_request_completed" || event == "github_http_attempt_observed" {
 			continue
 		}
 		allowed := "|time|level|msg|execution_id|"
@@ -73,6 +73,7 @@ func assertComposedWorkerDiagnostics(t *testing.T, text, reason string, fake *se
 			}
 		}
 	}
+	assertComposedGitHubDiagnostics(t, text, fake.github.Load())
 	if queued != 1 || started != 1 || observed != 1 {
 		t.Fatalf("missing/duplicate lifecycle %d/%d/%d", queued, started, observed)
 	}

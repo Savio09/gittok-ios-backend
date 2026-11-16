@@ -24,6 +24,7 @@ const (
 // Client talks to the GitHub REST API. It is safe for concurrent use. Construct
 // one with New and share it; it owns no per-request state.
 type Client struct {
+	diagnostics *httpDiagnostics
 	httpClient  *http.Client
 	scheduler   *Scheduler
 	token       string
@@ -124,7 +125,7 @@ func New(token string, opts ...Option) *Client {
 		isolated.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		transport = isolated
 	}
-	copied.Transport = budgetTransport{base: transport, scheduler: c.scheduler}
+	copied.Transport = budgetTransport{base: transport, scheduler: c.scheduler, diagnostics: c.diagnostics}
 	c.httpClient = &copied
 	c.mode = "anonymous"
 	if token != "" {

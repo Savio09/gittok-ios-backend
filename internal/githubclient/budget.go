@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 )
 
 var (
@@ -76,8 +77,9 @@ func (b *RequestBudget) check(take bool) error {
 }
 
 type budgetTransport struct {
-	base      http.RoundTripper
-	scheduler *Scheduler
+	diagnostics *httpDiagnostics
+	base        http.RoundTripper
+	scheduler   *Scheduler
 }
 
 // RoundTrip is the physical request boundary (https://pkg.go.dev/net/http#RoundTripper).
@@ -86,9 +88,12 @@ func (t budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	var lease *scheduleLease
+	var wait time.Duration
 	if t.scheduler != nil {
 		var err error
+		started := t.diagnostics.clock()
 		lease, err = t.scheduler.acquire(r.Context(), r.URL.Path)
+		wait = t.diagnostics.elapsed(started)
 		if err != nil {
 			return nil, err
 		}
@@ -97,14 +102,35 @@ func (t budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		lease.finish()
 		return nil, err
 	}
+	observation := t.diagnostics.begin(wait)
+	started := t.diagnostics.clock()
 	resp, err := t.base.RoundTrip(r)
+	if observation != nil {
+		observation.transport = t.diagnostics.elapsed(started)
+		if resp != nil {
+			observation.status = httpStatusClass(resp.StatusCode)
+		}
+	}
 	if t.scheduler != nil {
 		t.scheduler.observe(r.URL.Path, resp)
 	}
 	if err != nil || resp == nil || resp.Body == nil {
 		lease.finish()
-	} else if lease != nil {
-		resp.Body = &scheduledBody{ReadCloser: resp.Body, lease: lease}
+		if observation != nil {
+			observation.completion = "no_body"
+			if err != nil {
+				observation.completion = "transport_error"
+			}
+			observation.emit()
+		}
+	} else {
+		if lease != nil {
+			resp.Body = &scheduledBody{ReadCloser: resp.Body, lease: lease}
+		}
+		if observation != nil {
+			observation.completion = "body_closed"
+			resp.Body = &diagnosticBody{ReadCloser: resp.Body, attempt: *observation}
+		}
 	}
 	return resp, err
 }
