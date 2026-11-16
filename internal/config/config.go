@@ -105,6 +105,9 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if _, err := cfg.ValidatedPreviewCacheDir(); err != nil {
+		return Config{}, err
+	}
 
 	cfg.Auth, err = loadAuth()
 	if err != nil {

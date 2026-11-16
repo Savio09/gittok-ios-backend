@@ -161,6 +161,10 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 // rejected one is an error, never a fallback to anonymous access. The returned
 // description of the operating mode never contains the credential.
 func previewService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (*analysis.Service, string, error) {
+	dir, err := cfg.ValidatedPreviewCacheDir()
+	if err != nil {
+		return nil, "", err
+	}
 	opts = append([]githubclient.Option{githubclient.WithUserAgent("gittok-preview")}, opts...)
 	client, err := githubclient.NewPublic(cfg.PublicToken, opts...)
 	if err != nil {
@@ -184,10 +188,6 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	}
 	limits := analysis.DefaultCacheLimits()
 	limits.TTL = cfg.PreviewCacheTTL
-	dir := cfg.PreviewCacheDir
-	if dir == "" {
-		dir = analysis.DefaultCacheDir()
-	}
 	cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)
 	if err != nil {
 		return nil, "", fmt.Errorf("preview cache: %w", err)

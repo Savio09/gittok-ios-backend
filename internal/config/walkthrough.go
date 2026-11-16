@@ -15,17 +15,24 @@ import (
 // Walkthrough is opt-in: configuring a key alone cannot silently start paid
 // work. Accounting must already exist from the operator's explicit init step.
 type Walkthrough struct {
-	Enabled            bool
-	AdmissionLimits    walkthrough.AdmissionLimits
-	Engine             walkthrough.EngineConfig
-	LedgerPath         string
-	JournalPath        string
+	Enabled         bool
+	AdmissionLimits walkthrough.AdmissionLimits
+	Engine          walkthrough.EngineConfig
+	LedgerPath      string
+	JournalPath     string
+	// These optional literals protect future/inactive stores from preview cache
+	// eviction. They do not select a durable service or open either store.
+	ArtifactPath       string
+	ControlPath        string
 	WindowID           string
 	WindowBudgetMicros int64
 }
 
 func loadWalkthrough() (Walkthrough, error) {
-	var c Walkthrough
+	c := Walkthrough{
+		LedgerPath: os.Getenv("WALKTHROUGH_LEDGER_PATH"), JournalPath: os.Getenv("WALKTHROUGH_JOURNAL_PATH"),
+		ArtifactPath: os.Getenv("WALKTHROUGH_ARTIFACT_PATH"), ControlPath: os.Getenv("WALKTHROUGH_CONTROL_PATH"),
+	}
 	raw := os.Getenv("WALKTHROUGH_ENABLED")
 	if raw == "" || raw == "false" {
 		return c, nil
