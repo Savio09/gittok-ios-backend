@@ -582,6 +582,27 @@ func TestProbeMetadataReusedSlugIgnoresTerminalHistory(t *testing.T) {
 
 func TestProbeMetadataAssociationRegistryBoundIncludesDeferredRemoval(t *testing.T) {
 	r, _ := intentRuntimeFixture(t, 64)
+	// Draining the populated association registry persists many probe endings.
+	// Baseline race runs exceed the generic 1s small-fixture cleanup deadline.
+	// This runs after the gate-close defer and before generic idempotent cleanup.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		started := time.Now()
+		err := r.Close(ctx)
+		t.Logf("registry fixture physical close: %s", time.Since(started))
+		if err != nil {
+			t.Fatalf("registry fixture close: %v", err)
+		}
+		if !r.lifecycle.physicalDrained.Load() {
+			t.Fatal("registry fixture did not physically drain")
+		}
+		select {
+		case <-r.drained:
+		default:
+			t.Fatal("registry fixture retained runtime work")
+		}
+	})
 	r.owner.store.mu.Lock()
 	r.policy.limits.GlobalStarts = 1000
 	r.owner.store.mu.Unlock()
