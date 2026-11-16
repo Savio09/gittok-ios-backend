@@ -57,6 +57,7 @@ type StoreAdminReclamation struct {
 }
 
 type StoreAdminResult struct {
+	Reconciliation    *StoreAdminReconciliation   `json:"reconciliation,omitempty"`
 	Reclamation       *StoreAdminReclamation      `json:"reclamation,omitempty"`
 	LedgerID          string                      `json:"ledger_id,omitempty"`
 	ArtifactID        string                      `json:"artifact_id,omitempty"`
@@ -76,11 +77,7 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 		return result, err
 	}
 	now := time.Now().UTC()
-	defer func() {
-		if err != nil {
-			err = errors.Join(ErrStoreAdminRefused, err)
-		}
-	}()
+	defer finalizeStoreAdminResult(&result, &err)
 	ledger, err := generation.OpenLedger(o.LedgerPath, generation.LedgerLimits{WindowID: o.WindowID, MaxWindowMicros: o.MaxWindowMicros, MaxReservations: o.MaxReservations}, time.Now)
 	if err != nil {
 		return result, err
@@ -146,6 +143,9 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 	}
 	result.ControlID = snapshot.StoreID
 	result.Revision = snapshot.Revision
+	if o.Operation == StoreAdminReconcileControl {
+		result.Reconciliation = projectStoreAdminReconciliation(snapshot)
+	}
 	return result, nil
 }
 

@@ -84,6 +84,9 @@ func TestCommandReclaimDeletesOnlyOldUnreferencedBytes(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
+	if _, exists := response["reconciliation"]; exists {
+		t.Fatal("reclamation emitted reconciliation observation")
+	}
 	if response["status"] != "acknowledged" {
 		t.Fatal("missing acknowledgement")
 	}

@@ -64,7 +64,9 @@ func TestCommandTemporaryStoreVertical(t *testing.T) {
 			t.Fatalf("code %d %s %s", code, &out, &errs)
 		}
 		var result map[string]any
-		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(out.Bytes()))
+		decoder.UseNumber()
+		if err := decoder.Decode(&result); err != nil {
 			t.Fatal(err)
 		}
 		return result
@@ -77,8 +79,28 @@ func TestCommandTemporaryStoreVertical(t *testing.T) {
 	control := filepath.Join(dir, "control.json")
 	initialized := invoke("-operation", "init-control", "-declare-new", "-artifact-id", created["artifact_id"].(string), "-control", control)
 	reconciled := invoke("-operation", "reconcile-control", "-artifact-id", created["artifact_id"].(string), "-control", control)
-	if initialized["control_id"] != reconciled["control_id"] || reconciled["revision"].(float64) <= initialized["revision"].(float64) {
+	if initialized["control_id"] != reconciled["control_id"] || reconciled["revision"].(json.Number).String() != "2" || initialized["revision"].(json.Number).String() != "1" {
 		t.Fatal("reconcile missing")
+	}
+	for _, result := range []map[string]any{created, inspected, initialized} {
+		if _, exists := result["reconciliation"]; exists {
+			t.Fatal("non-reconcile operation included financial report")
+		}
+	}
+	report, ok := reconciled["reconciliation"].(map[string]any)
+	if !ok {
+		t.Fatal("acknowledged reconciliation missing report")
+	}
+	assertReconciliationJSON(t, report, 0, 0, 0, 0, 0, 0, 0)
+	var persisted struct {
+		Snapshot struct {
+			Revision uint64 `json:"revision"`
+		} `json:"snapshot"`
+	}
+	if data, err := os.ReadFile(control); err != nil {
+		t.Fatal(err)
+	} else if err := json.Unmarshal(data, &persisted); err != nil || persisted.Snapshot.Revision != 2 {
+		t.Fatal("report revision differs from acknowledged control")
 	}
 	after, err := os.ReadFile(ledgerPath)
 	if err != nil || !bytes.Equal(before, after) {
