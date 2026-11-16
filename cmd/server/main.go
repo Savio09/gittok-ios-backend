@@ -100,6 +100,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, err
 	}
+	preview.service.UseCacheDiagnostics(logger)
 	discovery, err := githubclient.NewPublic(cfg.PublicToken, append([]githubclient.Option{githubclient.WithUserAgent("gittok-discovery")}, opts.github...)...)
 	if err != nil {
 		return nil, errors.New("public discovery credential rejected")

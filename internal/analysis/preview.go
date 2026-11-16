@@ -44,7 +44,12 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	key := CacheKey{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name}
 	cacheable := s.cache != nil && repo.ID > 0
 	if cacheable {
-		if p, ok := s.cache.Get(key); ok {
+		p, ok := s.cache.Get(key)
+		s.observeCacheLookup(requestCacheLookup, ok)
+		if err := ctx.Err(); err != nil {
+			return apimodel.RepoPreview{}, err
+		}
+		if ok {
 			return p, nil
 		}
 	}
@@ -59,7 +64,12 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		// caller's lookup missed: serve it as the hit it is, without restoring
 		// it (its provenance and expiry stay those of the original capture).
 		if cacheable {
-			if p, ok := s.cache.Get(key); ok {
+			p, ok := s.cache.Get(key)
+			s.observeCacheLookup(workCacheLookup, ok)
+			if err := ctx.Err(); err != nil {
+				return apimodel.RepoPreview{}, false, err
+			}
+			if ok {
 				return p, false, nil
 			}
 		}

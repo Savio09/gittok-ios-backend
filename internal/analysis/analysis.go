@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -86,6 +87,8 @@ type Service struct {
 	publicOnly bool
 	cache      *PreviewCache // public services only
 	flights    *group        // coalescing and admission, when enabled
+
+	cacheDiagnostics *slog.Logger // startup configuration only
 
 	afterCacheMiss func() // test hook: runs after a request's cache lookup misses
 }

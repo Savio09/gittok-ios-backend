@@ -18,6 +18,9 @@ func assertComposedWorkerDiagnostics(t *testing.T, text, reason string, fake *se
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatal(err)
 		}
+		if cacheLookupEvent(t, record) != "" {
+			continue
+		}
 		event, _ := record["msg"].(string)
 		if event == "http_request_completed" || event == "github_http_attempt_observed" {
 			continue
