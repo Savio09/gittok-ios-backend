@@ -721,8 +721,12 @@ func TestIntentTerminalWriteFailureStillRequiresPhysicalDrain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer run.returned()
+			failed := make(chan struct{})
+			var failedOnce sync.Once
 			r.owner.store.testHook = func(at controlStorePhase, _ *os.File) error {
 				if at == controlBeforeFileSync {
+					failedOnce.Do(func() { close(failed) })
 					return errors.New("terminal write failed")
 				}
 				return nil
@@ -734,7 +738,17 @@ func TestIntentTerminalWriteFailureStillRequiresPhysicalDrain(t *testing.T) {
 				cancel()
 				err = r.Close(ctx)
 			}
-			if err == nil || r.policy.pending != 1 || first.probe.session.eligible {
+			// Close now returns on its caller deadline independently of durable
+			// terminalization. Observe the actual write before asserting retirement.
+			select {
+			case <-failed:
+			case <-time.After(time.Second):
+				t.Fatal("physical shutdown did not attempt terminal write")
+			}
+			r.owner.store.mu.Lock()
+			pending, eligible := r.policy.pending, first.probe.session.eligible
+			r.owner.store.unlockControl()
+			if err == nil || pending != 1 || eligible {
 				t.Fatal("terminal uncertainty released physical owner")
 			}
 			if err := r.owner.store.Close(); !errors.Is(err, errControlRuntimeBusy) {

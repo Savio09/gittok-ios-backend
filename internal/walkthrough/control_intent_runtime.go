@@ -20,8 +20,10 @@ var (
 )
 
 // This runtime is deliberately not wired to Service or any network adapter.
-// Every mutable field, including the admission policy, belongs to store.mu.
+// Mutable probe/execution fields belong to store.mu. The separate lifecycle
+// owns its atomic stop signal and short in-memory HTTP admission lock.
 type intentRuntime struct {
+	lifecycle          *runtimeLifecycle
 	queues             map[string]*queuedExecution
 	preparationCleanup map[*queuedExecution]struct{}
 	queueCleanup       map[*queuedExecution]struct{}
@@ -130,6 +132,7 @@ func (s *controlStore) newIntentRuntime(parent context.Context, limits Admission
 	}
 	ctx, cancel := context.WithCancel(parent)
 	r := &intentRuntime{owner: owner, ctx: ctx, cancel: cancel, policy: policy, maxJobs: maxJobs, now: time.Now, sessions: map[string]*probeSession{}, drained: make(chan struct{})}
+	r.lifecycle = &runtimeLifecycle{runtime: r, cancel: cancel, done: make(chan struct{}), requestNow: time.Now, principalStarts: make(map[string][]time.Time)}
 	policy.now = func() time.Time { return r.now() }
 	s.runtime = r
 	r.stopWatch = context.AfterFunc(ctx, func() { r.stop() })
@@ -143,7 +146,7 @@ func (r *intentRuntime) checkLocked() error {
 	if err := r.owner.store.checkOwnerHandleLocked(r.owner); err != nil {
 		return err
 	}
-	if r.stopping || r.ctx.Err() != nil {
+	if r.stopping || r.lifecycle.stopped.Load() || r.ctx.Err() != nil {
 		return errControlStoreUnavailable
 	}
 	return nil

@@ -2,7 +2,6 @@ package walkthrough
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +91,7 @@ func openOfflineAdmissionOwner(ctx context.Context, cfg offlineAdmissionConfig, 
 	owner := &offlineAdmissionOwner{accountingMu: &sync.Mutex{}, runtime: runtime, adapter: adapter, ledger: ledger, artifacts: artifacts, descriptor: descriptor, queueTimeout: cfg.QueueTimeout, maxCalls: cfg.Engine.MaxCalls, maxGenerationMicros: cfg.Engine.MaxJobMicros}
 	store.mu.Lock()
 	runtime.offline = owner
+	runtime.lifecycle.offline = owner
 	runtime.queues = make(map[string]*queuedExecution, 64)
 	runtime.queueCleanup = make(map[*queuedExecution]struct{}, 64)
 	runtime.preparationCleanup = make(map[*queuedExecution]struct{}, 64)
@@ -100,26 +100,8 @@ func openOfflineAdmissionOwner(ctx context.Context, cfg offlineAdmissionConfig, 
 }
 
 func (o *offlineAdmissionOwner) Close(ctx context.Context) error {
-	if o == nil || o.runtime == nil || o.runtime.owner.store == nil || ctx == nil {
+	if !o.registeredLifecycle() || ctx == nil {
 		return errProbeOwner
 	}
-	s := o.runtime.owner.store
-	s.mu.Lock()
-	registered := s.runtime == o.runtime && o.runtime.offline == o
-	s.unlockControl()
-	if !registered {
-		return errProbeOwner
-	}
-	o.adapter.gate.Close()
-	err := o.runtime.Close(ctx)
-	s.mu.Lock()
-	closed := s.closed
-	s.unlockControl()
-	if !closed {
-		return err
-	}
-	if o.workers != nil {
-		<-o.workers.done
-	}
-	return errors.Join(err, o.artifacts.Close(), o.ledger.Close())
+	return o.runtime.lifecycle.close(ctx)
 }

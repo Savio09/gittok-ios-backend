@@ -93,6 +93,7 @@ type VisibilityGate struct {
 	sourceOperations  map[uint64]*sourceObservationState
 	afterUnlock       []func()
 	mu                sync.Mutex
+	polls             sync.WaitGroup
 	ctx               context.Context
 	cancel            context.CancelFunc
 	reader            visibilityReader
@@ -129,6 +130,17 @@ func (g *VisibilityGate) Close() {
 	g.mu.Lock()
 	defer g.unlockVisibility()
 	g.closeLocked()
+}
+
+// WaitPolls fences admission and joins actual ordinary poll return, including
+// post-unlock revocation cleanup. Active statistics and caller cancellation are
+// not completion evidence. Call from the service's physical shutdown runner.
+func (g *VisibilityGate) WaitPolls() {
+	if g == nil {
+		return
+	}
+	g.Close()
+	g.polls.Wait()
 }
 
 // Shutdown fences the whole generation. It does not need to advance per-ID
@@ -184,6 +196,7 @@ func (g *VisibilityGate) Acquire(ctx context.Context, identity VisibilityIdentit
 		entry.flights[identity] = flight
 		entry.running++
 		g.active++
+		g.polls.Add(1)
 		go g.run(flight)
 	}
 	flight.waiters++
@@ -228,6 +241,7 @@ func (g *VisibilityGate) completed(ctx context.Context, f *visibilityFlight) (*V
 	return &VisibilityPermit{lease: &visibilityPermitLease{gate: g, generation: f.generation, entryIncarnation: f.entryIncarnation, entry: f.entry, identity: f.identity, epoch: f.resultEpoch, ctx: ctx}}, nil
 }
 func (g *VisibilityGate) run(f *visibilityFlight) {
+	defer g.polls.Done()
 	repo, err := g.reader.GetRepo(f.ctx, f.identity.Owner, f.identity.Name)
 	if f.ctx.Err() != nil {
 		err = f.ctx.Err()

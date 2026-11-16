@@ -411,6 +411,7 @@ func TestVisibilityShutdownWinningResultLockCannotRevoke(t *testing.T) {
 				entry.flights[flight.identity] = flight
 				g.entries[flight.identity.RepoID] = entry
 				g.active, g.entrySequence = 1, 1
+				g.polls.Add(1)
 				go g.run(flight)
 				<-paused.classified
 				g.mu.Lock()

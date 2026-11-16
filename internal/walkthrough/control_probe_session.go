@@ -2,7 +2,6 @@ package walkthrough
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -23,11 +22,15 @@ func (s *controlStore) unlockControl() {
 func (s *controlStore) unlockControlDeferred() func() {
 	callbacks := s.afterUnlock
 	s.afterUnlock = nil
+	if len(callbacks) != 0 {
+		s.cleanup.Add(1)
+	}
 	s.mu.Unlock()
 	if len(callbacks) == 0 {
 		return nil
 	}
 	return sync.OnceFunc(func() {
+		defer s.cleanup.Done()
 		for _, cleanup := range callbacks {
 			cleanup()
 		}
@@ -54,6 +57,7 @@ func (s *controlStore) poisonLocked() {
 	}
 }
 func (r *intentRuntime) queueStopLocked() {
+	r.lifecycle.stopped.Store(true)
 	if r.cancel != nil {
 		r.owner.store.afterUnlock = append(r.owner.store.afterUnlock, r.cancel)
 		r.cancel = nil
@@ -302,30 +306,8 @@ func (r *intentRuntime) Close(ctx context.Context) error {
 	if ctx == nil {
 		return errIntentRequest
 	}
-	// A rejected copy must not borrow the registered runtime's drain channel
-	// or file ownership. Registration is immutable for this store's lifetime.
-	s := r.owner.store
-	s.mu.Lock()
-	registered := s.runtime == r
-	s.unlockControl()
-	if !registered {
+	if !r.registeredLifecycle() {
 		return errControlStoreUnavailable
 	}
-	err := r.stop()
-	select {
-	case <-r.drained:
-	default:
-		select {
-		case <-r.drained:
-		case <-ctx.Done():
-			s.mu.Lock()
-			finalErr := r.stopErr
-			s.unlockControl()
-			return errors.Join(err, finalErr, ctx.Err())
-		}
-	}
-	s.mu.Lock()
-	finalErr := r.stopErr
-	s.unlockControl()
-	return errors.Join(err, finalErr, r.owner.store.Close())
+	return r.lifecycle.close(ctx)
 }

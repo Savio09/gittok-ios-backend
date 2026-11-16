@@ -194,7 +194,7 @@ func assertCleanupShutdownRetained(t *testing.T, o *offlineAdmissionOwner, queue
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if err := o.Close(ctx); !errors.Is(err, errControlStoreUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+	if err := o.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("failed cleanup shutdown result: %v", err)
 	}
 	select {
