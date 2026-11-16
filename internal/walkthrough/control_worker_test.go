@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func TestWorkerExecutionReachesReady(t *testing.T) {
 	}
 }
 
-func workerFixture(t *testing.T, source PublicGitHub, configure func(*offlineAdmissionConfig), transport engineRoundTrip) (*offlineAdmissionOwner, controlOwnersFixture) {
+func workerFixture(t *testing.T, source PublicGitHub, configure func(*offlineAdmissionConfig), transport engineRoundTrip, loggers ...*slog.Logger) (*offlineAdmissionOwner, controlOwnersFixture) {
 	t.Helper()
 	f := reconciledOpenFixture(t)
 	if err := f.ledger.Close(); err != nil {
@@ -79,7 +80,11 @@ func workerFixture(t *testing.T, source PublicGitHub, configure func(*offlineAdm
 	if configure != nil {
 		configure(&cfg)
 	}
-	o, err := openOfflineWorkerOwner(context.Background(), offlineWorkerConfig{Admission: cfg, Workers: 1}, source, WithHTTPClient(&http.Client{Transport: transport}))
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	o, err := openOfflineWorkerOwner(context.Background(), offlineWorkerConfig{Admission: cfg, Workers: 1, Logger: logger}, source, WithHTTPClient(&http.Client{Transport: transport}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,13 +192,14 @@ func TestWorkerUnknownProviderOutcomeRetainsCharge(t *testing.T) {
 func TestWorkerPublicationLateDurableOrphanNeverReady(t *testing.T) {
 	_, source, draft, review := engineInvestigation(t)
 	calls := 0
+	var logs diagnosticLog
 	o, _ := workerFixture(t, source, nil, func(*http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
 			return engineHTTP(t, engineCall(t, "submit_story", draft, "story")), nil
 		}
 		return engineHTTP(t, engineMessage(t, review)), nil
-	})
+	}, slog.New(slog.NewJSONHandler(&logs, nil)))
 	o.artifacts.testHook = func(at artifactStorePhase, _ *os.File) error {
 		if at == artifactBeforeDirectorySync {
 			o.artifacts.now = func() time.Time { return time.Now().Add(time.Minute) }
@@ -205,6 +211,7 @@ func TestWorkerPublicationLateDurableOrphanNeverReady(t *testing.T) {
 	if e.State == executionReady || e.ArtifactID != "" || e.Publication != nil {
 		t.Fatalf("late orphan published: %+v", e)
 	}
+	checkDiagnosticOutcome(t, logs.text(), q.id, "failed", "other_failure", true)
 	files, err := o.artifacts.Inventory()
 	if err != nil || len(files) != 1 {
 		t.Fatalf("orphan lost: %v %d", err, len(files))
@@ -270,11 +277,13 @@ func TestWorkerRevisionPairPlansBothCallsBeforeEitherDispatch(t *testing.T) {
 func TestWorkerLedgerBudgetRefusalProvesAbsenceBeforeTerminal(t *testing.T) {
 	_, source, _, _ := engineInvestigation(t)
 	calls := 0
+	var logs diagnosticLog
 	o, _ := workerFixture(t, source, func(c *offlineAdmissionConfig) {
 		c.Engine.InputMicrosPerMillion = 1000000
 		c.Engine.OutputMicrosPerMillion = 2000000
-	}, func(*http.Request) (*http.Response, error) { calls++; return nil, errors.New("must not dispatch") })
-	e := waitWorkerClean(t, workerAdmit(t, o, 1))
+	}, func(*http.Request) (*http.Response, error) { calls++; return nil, errors.New("must not dispatch") }, slog.New(slog.NewJSONHandler(&logs, nil)))
+	q := workerAdmit(t, o, 1)
+	e := waitWorkerClean(t, q)
 	if calls != 0 || e.State != executionFailed || e.Reason != "budget_exhausted" || len(e.Calls) != 1 || e.Calls[0].Disposition != "not_reserved" {
 		t.Fatalf("budget refusal: calls=%d %+v", calls, e)
 	}
@@ -282,6 +291,7 @@ func TestWorkerLedgerBudgetRefusalProvesAbsenceBeforeTerminal(t *testing.T) {
 	if err != nil || len(inv.Entries()) != 0 {
 		t.Fatalf("refusal reserved: %v %+v", err, inv.Entries())
 	}
+	checkDiagnosticOutcome(t, logs.text(), q.id, "failed", "budget_exhausted", true)
 }
 
 func TestWorkerReadyReopensAndReusesWithoutPaidReplay(t *testing.T) {

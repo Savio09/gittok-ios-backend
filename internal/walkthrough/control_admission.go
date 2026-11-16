@@ -387,6 +387,9 @@ func (h *probeAdmissionGuard) AcceptQueue(handle *githubclient.QueuedAdmission) 
 	}
 	fresh := q.handle == nil
 	if fresh {
+		if r.offline.workers != nil && r.offline.workers.logger != nil {
+			q.diagnostics = &workerDiagnostics{logger: r.offline.workers.logger, id: q.id, admitted: time.Now()}
+		}
 		q.handle = handle
 		q.accepted = true
 		q.admittedRevision = s.snapshot.Revision

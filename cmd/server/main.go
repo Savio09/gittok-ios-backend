@@ -104,6 +104,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, errors.New("public discovery credential rejected")
 	}
+	opts.logger = logger
 	stories, err := walkthroughService(ctx, cfg, preview, opts)
 	if err != nil {
 		return nil, err

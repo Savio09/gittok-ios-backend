@@ -51,10 +51,11 @@ func fakeServerJSON(value any) *http.Response {
 }
 
 type serverFake struct {
-	paid       atomic.Int64
-	github     atomic.Int64
-	beforePaid func()
-	beforeTree func(context.Context)
+	providerFailure bool
+	paid            atomic.Int64
+	github          atomic.Int64
+	beforePaid      func()
+	beforeTree      func(context.Context)
 }
 
 func (f *serverFake) source(r *http.Request) (*http.Response, error) {
@@ -90,6 +91,9 @@ func (f *serverFake) source(r *http.Request) (*http.Response, error) {
 }
 func (f *serverFake) provider(r *http.Request) (*http.Response, error) {
 	call := f.paid.Add(1)
+	if f.providerFailure {
+		return nil, errors.New("PRIVATE_PROVIDER_FAILURE")
+	}
 	if r.URL.String() != "https://api.openai.com/v1/responses" {
 		return nil, errors.New("provider identity changed")
 	}
@@ -290,10 +294,11 @@ func TestComposedDurableAuthTelemetryCacheAndRestart(t *testing.T) {
 			if err := app.close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
+			assertComposedWorkerDiagnostics(t, logs.text(), "published")
 			if err := os.RemoveAll(cfg.PreviewCacheDir); err != nil {
 				t.Fatal(err)
 			}
-			_, restart, _ := startComposedServer(t, cfg, f)
+			_, restart, restartLogs := startComposedServer(t, cfg, f)
 			for _, method := range []string{"POST", "GET"} {
 				path, key := "/v1/walkthroughs/"+job.ID, ""
 				if method == "POST" {
@@ -304,6 +309,9 @@ func TestComposedDurableAuthTelemetryCacheAndRestart(t *testing.T) {
 				if !bytes.Equal(ready, raw) || f.paid.Load() != 2 {
 					t.Fatal("restart regenerated or changed frozen response")
 				}
+			}
+			if strings.Contains(restartLogs.text(), `"msg":"walkthrough_`) {
+				t.Fatal("ready replay invented a new execution lifecycle")
 			}
 		})
 	}

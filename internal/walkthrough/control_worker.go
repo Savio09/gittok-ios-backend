@@ -2,6 +2,7 @@ package walkthrough
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"sort"
 	"time"
@@ -15,6 +16,7 @@ type offlineWorkerConfig struct {
 	Source    *analysis.Service
 	Admission offlineAdmissionConfig
 	Workers   int
+	Logger    *slog.Logger
 }
 type offlineWorkerPool struct {
 	source             *analysis.Service
@@ -23,6 +25,7 @@ type offlineWorkerPool struct {
 	client             PublicGitHub
 	count              int
 	done               chan struct{}
+	logger             *slog.Logger
 }
 
 // Explicit inactive constructor. The admission-only owner still never dispatches.
@@ -49,7 +52,7 @@ func openOfflineWorkerOwner(ctx context.Context, cfg offlineWorkerConfig, client
 		_ = o.Close(context.Background())
 		return nil, err
 	}
-	o.workers = &offlineWorkerPool{source: cfg.Source, sourcePolicySHA256: cfg.Admission.SourcePolicySHA256, engine: engine, client: client, count: cfg.Workers, done: make(chan struct{})}
+	o.workers = &offlineWorkerPool{source: cfg.Source, sourcePolicySHA256: cfg.Admission.SourcePolicySHA256, engine: engine, client: client, count: cfg.Workers, done: make(chan struct{}), logger: cfg.Logger}
 	go o.scheduleWorkers()
 	return o, nil
 }
@@ -106,6 +109,7 @@ type executionWorker struct {
 }
 
 func (q *queuedExecution) executeWorker() {
+	entered := time.Now()
 	r := q.runtime
 	s := r.owner.store
 	s.mu.Lock()
@@ -120,11 +124,13 @@ func (q *queuedExecution) executeWorker() {
 	q.worker = w
 	expected := artifactReservationRequest{ExecutionID: q.id, Generation: q.generation, ContentKey: q.key, MaximumBytes: maxArtifactEncodedBytes, Deadline: q.deadline.UTC()}
 	s.unlockControl()
+	stages := workerStageTimer{diagnostics: q.diagnostics, now: time.Now, stage: "preparing", since: entered}
 	// Acknowledged worker ownership precedes artifact I/O, so concurrent stop
 	// cannot release the old reservation while Rebind is physically in progress.
 	var err error
 	w.lease, err = q.handle.ClaimWorker()
 	if err == nil {
+		q.diagnostics.workerStarted(entered)
 		replacement, rebindErr := r.offline.artifacts.Rebind(q.reservation, expected, q.generation, deadline.UTC())
 		err = rebindErr
 		if err == nil {
@@ -155,12 +161,14 @@ func (q *queuedExecution) executeWorker() {
 		}
 		if err == nil {
 			var accepted Accepted
-			accepted, err = pool.engine.runOwned(w.ctx, q.id, w.investigation, nil, w.calls, w.presentation)
+			accepted, err = pool.engine.runOwned(w.ctx, q.id, w.investigation, stages.change, w.calls, w.presentation)
 			if err == nil {
+				stages.change("publishing")
 				err = w.publish(accepted)
 			}
 		}
 	}
+	stages.finish()
 	cancel()
 	s.mu.Lock()
 	w.returned = true

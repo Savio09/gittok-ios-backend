@@ -9,6 +9,7 @@ import (
 )
 
 type queuedExecution struct {
+	diagnostics                 *workerDiagnostics
 	admittedRevision            uint64
 	seed                        *probeAcquisitionSeed
 	start                       chan struct{}
@@ -64,6 +65,7 @@ func (r *intentRuntime) requestQueueEndLocked(q *queuedExecution, end githubclie
 	})
 }
 func (q *queuedExecution) run() {
+	q.diagnostics.queued()
 	select {
 	case <-q.timer.C:
 	case <-q.wake:
@@ -118,10 +120,12 @@ func (q *queuedExecution) run() {
 		s.mu.Lock()
 		r.stopErr = errors.Join(r.stopErr, errControlStoreUnavailable, terminalErr)
 		s.unlockControl()
+		q.observeExecution(false)
 		return
 	}
 	<-completion.Done() // Only here, outside both locks and every callback chain.
 	_, completionErr := completion.Result()
+	q.observeExecution(true)
 	s.mu.Lock()
 	defer s.unlockControl()
 	if r.queues[q.id] != q {

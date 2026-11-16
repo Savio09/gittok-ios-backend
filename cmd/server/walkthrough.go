@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 // Concrete dependencies used by composition tests; production supplies only
 // its shared GitHub scheduler. No environment setting overrides transports.
 type walkthroughOptions struct {
+	logger *slog.Logger
 	github []githubclient.Option
 	engine []walkthrough.EngineOption
 }
@@ -57,7 +59,7 @@ func walkthroughService(ctx context.Context, cfg config.Config, preview configur
 	limits.Timeout = 2 * time.Minute
 	ledgerLimits := generation.LedgerLimits{MaxWindowMicros: c.WindowBudgetMicros, WindowID: c.WindowID, MaxReservations: 1024}
 	if mode == config.WalkthroughDurable {
-		service, err := walkthrough.OpenDurableService(ctx, walkthrough.DurableConfig{LedgerPath: c.LedgerPath, ArtifactPath: c.ArtifactPath, ControlPath: c.ControlPath, LedgerLimits: ledgerLimits, Engine: c.Engine, Acquisition: limits, Admission: c.AdmissionLimits, Visibility: githubclient.DefaultVisibilityLimits(), MaxJobs: 64, Workers: 1, QueueTimeout: 30 * time.Second, SourcePolicySHA256: preview.sourcePolicy, OperatorRevision: c.OperatorRevision}, client, preview.service, opts.engine...)
+		service, err := walkthrough.OpenDurableService(ctx, walkthrough.DurableConfig{Logger: opts.logger, LedgerPath: c.LedgerPath, ArtifactPath: c.ArtifactPath, ControlPath: c.ControlPath, LedgerLimits: ledgerLimits, Engine: c.Engine, Acquisition: limits, Admission: c.AdmissionLimits, Visibility: githubclient.DefaultVisibilityLimits(), MaxJobs: 64, Workers: 1, QueueTimeout: 30 * time.Second, SourcePolicySHA256: preview.sourcePolicy, OperatorRevision: c.OperatorRevision}, client, preview.service, opts.engine...)
 		if err != nil {
 			return walkthroughEndpoint{}, errors.New("durable walkthrough stores or policy unavailable; offline administration may be required")
 		}

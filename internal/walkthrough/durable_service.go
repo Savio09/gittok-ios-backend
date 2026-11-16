@@ -5,6 +5,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/generation"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -30,6 +31,10 @@ func (s *DurableService) Handler() http.Handler { return http.HandlerFunc(s.serv
 // DurableConfig binds one execution policy and one set of existing stores.
 // SourcePolicySHA256 is the raw digest of the configured source service's policy.
 type DurableConfig struct {
+	// Logger is optional trusted, concurrent-safe infrastructure whose writes must
+	// return promptly. Calls are synchronous and receive no domain context.
+	// The service does not close it; a blocked handler can delay physical drain.
+	Logger                                *slog.Logger
 	LedgerPath, ArtifactPath, ControlPath string
 	LedgerLimits                          generation.LedgerLimits
 	Engine                                EngineConfig
@@ -72,7 +77,7 @@ func OpenDurableService(ctx context.Context, cfg DurableConfig, client *githubcl
 			names[base+suffix] = true
 		}
 	}
-	owner, err := openOfflineWorkerOwner(ctx, offlineWorkerConfig{Source: source, Workers: cfg.Workers, Admission: offlineAdmissionConfig{LedgerPath: ledger, ArtifactPath: artifacts, ControlPath: control, LedgerLimits: cfg.LedgerLimits, Engine: cfg.Engine, Acquisition: cfg.Acquisition, Admission: cfg.Admission, Visibility: cfg.Visibility, MaxJobs: cfg.MaxJobs, QueueTimeout: cfg.QueueTimeout, SourcePolicySHA256: cfg.SourcePolicySHA256, OperatorRevision: cfg.OperatorRevision}}, client, opts...)
+	owner, err := openOfflineWorkerOwner(ctx, offlineWorkerConfig{Source: source, Logger: cfg.Logger, Workers: cfg.Workers, Admission: offlineAdmissionConfig{LedgerPath: ledger, ArtifactPath: artifacts, ControlPath: control, LedgerLimits: cfg.LedgerLimits, Engine: cfg.Engine, Acquisition: cfg.Acquisition, Admission: cfg.Admission, Visibility: cfg.Visibility, MaxJobs: cfg.MaxJobs, QueueTimeout: cfg.QueueTimeout, SourcePolicySHA256: cfg.SourcePolicySHA256, OperatorRevision: cfg.OperatorRevision}}, client, opts...)
 	if err != nil {
 		return nil, err
 	}

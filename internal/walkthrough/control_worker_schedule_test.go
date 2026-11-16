@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -32,13 +33,14 @@ func TestWorkerQueueWaitAndExpiryDoNotRenewAcquisitionOrStartExpiredWork(t *test
 			_, base, _, _ := engineInvestigation(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
+			var logs diagnosticLog
 			o, _ := workerFixture(t, workerMultiSource{base}, nil, func(*http.Request) (*http.Response, error) {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-release
 				}
 				return engineHTTP(t, engineMessage(t, map[string]bool{"invalid": true})), nil
-			})
+			}, slog.New(slog.NewJSONHandler(&logs, nil)))
 			first := workerAdmit(t, o, 1)
 			<-entered
 			start, err := o.runtime.BeginIntent(intentCaller("operator:test"), "second-queued-action", "owner", "other")
@@ -66,6 +68,7 @@ func TestWorkerQueueWaitAndExpiryDoNotRenewAcquisitionOrStartExpiredWork(t *test
 			waitWorkerClean(t, first)
 			e := waitWorkerClean(t, second)
 			if elapsed > 30*time.Second {
+				checkDiagnosticOutcome(t, logs.text(), second.id, "expired", "queue_expired", false)
 				if calls.Load() != 1 || e.State != executionExpired || !e.Started.IsZero() || len(e.Calls) != 0 {
 					t.Fatalf("expired worker ran: calls=%d %+v", calls.Load(), e)
 				}
@@ -78,6 +81,7 @@ func TestWorkerQueueWaitAndExpiryDoNotRenewAcquisitionOrStartExpiredWork(t *test
 	}
 }
 func TestWorkerActiveAttachmentAtFullCapacityKeepsWinningSeed(t *testing.T) {
+	var logs diagnosticLog
 	_, source, _, _ := engineInvestigation(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -86,7 +90,7 @@ func TestWorkerActiveAttachmentAtFullCapacityKeepsWinningSeed(t *testing.T) {
 		close(entered)
 		<-release
 		return engineHTTP(t, engineMessage(t, map[string]bool{"invalid": true})), nil
-	})
+	}, slog.New(slog.NewJSONHandler(&logs, nil)))
 	q := workerAdmit(t, o, 1)
 	<-entered
 	seed := q.seed
@@ -129,6 +133,10 @@ func TestWorkerActiveAttachmentAtFullCapacityKeepsWinningSeed(t *testing.T) {
 	waitWorkerClean(t, q)
 	if calls.Load() != 1 {
 		t.Fatal("attachment dispatched twice")
+	}
+	checkDiagnosticOutcome(t, logs.text(), q.id, "failed", "provider_response", true)
+	if strings.Count(logs.text(), `"msg":"walkthrough_queued"`) != 1 {
+		t.Fatal("attachment created duplicate lifecycle")
 	}
 }
 func TestWorkerBlockedPublicationCancellationCannotPublishLateBytes(t *testing.T) {
