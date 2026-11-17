@@ -387,7 +387,7 @@ func TestComposedAuthenticatedPrincipalCannotReadAnotherReceipt(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	server := httptest.NewServer(newObservedRouter(logger, nil, preview.service, verifier, endpoint.handler))
+	server := httptest.NewServer(newObservedRouter(logger, nil, preview.service, verifier, endpoint.isReady, endpoint.handler))
 	defer server.Close()
 	owner, other := token("owner"), token("other")
 	r, raw := composedRequest(t, server, "POST", "/v1/repos/owner/project/walkthrough", owner, "principal-owned-action")

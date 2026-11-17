@@ -110,7 +110,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, err
 	}
-	server := &http.Server{Addr: ":" + strconv.Itoa(cfg.Port), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: ":" + strconv.Itoa(cfg.Port), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; walkthrough mode: %s", preview.description, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close}, nil
 }
@@ -162,12 +162,12 @@ func newRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *anal
 }
 
 func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyHandlers ...http.Handler) http.Handler {
-	return newObservedRouter(nil, feedSvc, previewSvc, verifier, storyHandlers...)
+	return newObservedRouter(nil, feedSvc, previewSvc, verifier, nil, storyHandlers...)
 }
 
 // newObservedRouter keeps the diagnostic route allowlist tied to registrations.
 // A nil logger leaves diagnostics off for callers using the plain test router.
-func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, storyHandlers ...http.Handler) http.Handler {
+func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -175,6 +175,20 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 		patterns = append(patterns, pattern)
 	}
 	handle("GET /healthz", http.HandlerFunc(handleHealthz))
+	if isReady != nil {
+		handle("GET /readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			status, body := http.StatusOK, `{"status":"ready"}`
+			if !isReady() {
+				status, body = http.StatusServiceUnavailable, `{"status":"unavailable"}`
+			}
+			w.WriteHeader(status)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write([]byte(body))
+			}
+		}))
+	}
 	if feedSvc != nil {
 		handle("GET /v1/feed", feedSvc.Handler())
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {

@@ -44,7 +44,7 @@ func TestObservedRouterPreservesWireAndLogsEveryRoute(t *testing.T) {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			var logs bytes.Buffer
 			plain := newAuthenticatedRouter(diagnosticFeed{}, &analysis.Service{}, nil)
-			observed := newObservedRouter(slog.New(slog.NewJSONHandler(&logs, nil)), diagnosticFeed{}, &analysis.Service{}, nil)
+			observed := newObservedRouter(slog.New(slog.NewJSONHandler(&logs, nil)), diagnosticFeed{}, &analysis.Service{}, nil, nil)
 			before, after := httptest.NewRecorder(), httptest.NewRecorder()
 			for _, pair := range []struct {
 				h http.Handler
@@ -93,7 +93,7 @@ func (f *correlatedFeed) Handler() http.HandlerFunc {
 func TestObservedRouterPassesCorrelationToService(t *testing.T) {
 	var logs bytes.Buffer
 	feed := &correlatedFeed{}
-	h := newObservedRouter(slog.New(slog.NewJSONHandler(&logs, nil)), feed, &analysis.Service{}, nil)
+	h := newObservedRouter(slog.New(slog.NewJSONHandler(&logs, nil)), feed, &analysis.Service{}, nil, nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/feed", nil))
 	if feed.id == "" || feed.id != w.Header().Get("X-Request-ID") {

@@ -20,6 +20,18 @@ func newDurableService(owner *offlineAdmissionOwner) (*DurableService, error) {
 	}
 	return &DurableService{owner: owner}, nil
 }
+
+// IsReady observes the existing owner's terminal lifecycle state without probes
+// or admission work. It does not guarantee capacity, dependency health, or that
+// a later request will be admitted. A stopped owner may still be draining.
+func (s *DurableService) IsReady() bool {
+	if s == nil || !s.owner.registeredLifecycle() {
+		return false
+	}
+	r := s.owner.runtime
+	return !r.lifecycle.stopped.Load() && r.ctx.Err() == nil
+}
+
 func (s *DurableService) Close(ctx context.Context) error {
 	if s == nil || !s.owner.registeredLifecycle() {
 		return errProbeOwner

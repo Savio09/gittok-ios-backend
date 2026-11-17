@@ -23,6 +23,7 @@ type walkthroughOptions struct {
 }
 type walkthroughEndpoint struct {
 	handler http.Handler
+	isReady func() bool // Present only for the successfully opened durable owner.
 	close   func(context.Context) error
 }
 
@@ -63,7 +64,7 @@ func walkthroughService(ctx context.Context, cfg config.Config, preview configur
 		if err != nil {
 			return walkthroughEndpoint{}, errors.New("durable walkthrough stores or policy unavailable; offline administration may be required")
 		}
-		return walkthroughEndpoint{handler: service.Handler(), close: service.Close}, nil
+		return walkthroughEndpoint{handler: service.Handler(), isReady: service.IsReady, close: service.Close}, nil
 	}
 	ledger, err := generation.OpenLedger(c.LedgerPath, ledgerLimits, time.Now)
 	if err != nil {
