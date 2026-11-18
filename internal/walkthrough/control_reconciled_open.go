@@ -92,8 +92,27 @@ func (s *controlStore) reconcileStartup(now time.Time, inventory generation.Acco
 // This single-caller startup writer does not expose arbitrary runtime mutation.
 // The caller holds the mutex and the actual dependencies remain quiescent.
 func (s *controlStore) replaceReconciledStartupLocked(expected uint64, candidate controlSnapshot, inventory generation.AccountingInventory, artifactID string) (err error) {
+	return s.persistReconciledStartupLocked(expected, candidate, inventory, artifactID, nil)
+}
+func (s *controlStore) persistReconciledStartupLocked(expected uint64, candidate controlSnapshot, inventory generation.AccountingInventory, artifactID string, backup *controlLegacyBackup) (err error) {
 	if s.ownerStartRevision != 0 || s.checkOwner() != nil || s.checkSnapshot() != nil || expected != s.snapshot.Revision || expected == math.MaxUint64 {
 		return errControlStoreUnavailable
+	}
+	ackChanged := !sameLegacyAcknowledgment(candidate.LegacyAcknowledgment, s.snapshot.LegacyAcknowledgment)
+	if backup == nil && ackChanged {
+		return errControlSnapshot
+	}
+	if backup != nil {
+		a := candidate.LegacyAcknowledgment
+		if a == nil || backup.digest != s.digest || backup.check() != nil {
+			return errControlStoreUnavailable
+		}
+		approved, e := acknowledgeLegacySnapshot(s.snapshot, inventory, legacyAcknowledgmentOptions{a.StoreID, a.ReviewedRevision, a.InventorySHA256, a.Operator, a.Reason}, a.RecordedAt)
+		x, _ := json.Marshal(approved)
+		y, _ := json.Marshal(candidate)
+		if e != nil || !bytes.Equal(x, y) {
+			return errControlSnapshot
+		}
 	}
 	oldAudit, _ := json.Marshal(s.snapshot.Migration)
 	newAudit, _ := json.Marshal(candidate.Migration)
@@ -144,7 +163,7 @@ func (s *controlStore) replaceReconciledStartupLocked(expected uint64, candidate
 	}
 	// checkSnapshot would reject our expected pending. Verify the exact old
 	// baseline separately, alongside the exact pending inode we just synced.
-	if s.atPhase(controlBeforeRename, nil) != nil || s.checkDependencies(inventory, artifactID) != nil || s.checkOwner() != nil || s.sameFile(s.name+".pending", written) != nil || s.checkReconciliationBaseline(expected) != nil {
+	if s.atPhase(controlBeforeRename, nil) != nil || (backup != nil && backup.check() != nil) || s.checkDependencies(inventory, artifactID) != nil || s.checkOwner() != nil || s.sameFile(s.name+".pending", written) != nil || s.checkReconciliationBaseline(expected) != nil {
 		return errControlStoreUnavailable
 	}
 	if s.root.Rename(s.name+".pending", s.name) != nil {

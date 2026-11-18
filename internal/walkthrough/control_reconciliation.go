@@ -168,6 +168,10 @@ func reconcileControlSnapshot(input controlSnapshot, inventory generation.Accoun
 			}
 		}
 	}
+	acknowledged, err := acknowledgedLegacyKeys(input, inventory)
+	if err != nil {
+		return fail(err)
+	}
 	barriers := controlAccountingBarriers{valid: true, sources: make(map[stableSourceIdentity][]string)}
 	for n := range checkpoint.Entries {
 		row := &checkpoint.Entries[n]
@@ -186,6 +190,10 @@ func reconcileControlSnapshot(input controlSnapshot, inventory generation.Accoun
 		// Persist global scope as well as the hold: attribution may reappear
 		// later, but that cannot clear uncertainty for unrelated sources.
 		row.GlobalReviewRequired = old.GlobalReviewRequired || historicalGlobal[row.Key] || !historical && !claimed
+		if acknowledged[row.Key] {
+			continue
+		} // Keep both review flags and the full reserved charge.
+
 		if row.GlobalReviewRequired {
 			barriers.global = append(barriers.global, row.Key)
 		} else if historical {

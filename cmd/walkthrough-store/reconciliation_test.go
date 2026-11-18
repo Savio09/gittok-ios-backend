@@ -157,7 +157,8 @@ func TestCommandReconciliationHistoricalRowsDeliveryAndRefusals(t *testing.T) {
 			t.Fatalf("reconcile=%d %s", code, &errs)
 		}
 		r := decode(out.Bytes())
-		if len(r) != 6 || r["status"] != "acknowledged" || r["ledger_id"] != inv.LedgerID() || r["artifact_id"] != initialized.ArtifactID || r["control_id"] != migrated.ControlID || r["revision"] != json.Number(fmt.Sprint(rev+1)) || revision() != rev+1 {
+		digest, validDigest := r["inventory_sha256"].(string)
+		if !validDigest || len(digest) != 64 || len(r) != 7 || r["status"] != "acknowledged" || r["ledger_id"] != inv.LedgerID() || r["artifact_id"] != initialized.ArtifactID || r["control_id"] != migrated.ControlID || r["revision"] != json.Number(fmt.Sprint(rev+1)) || revision() != rev+1 {
 			t.Fatalf("invalid acknowledgement %+v", r)
 		}
 		report, ok := r["reconciliation"].(map[string]any)

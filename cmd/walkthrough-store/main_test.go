@@ -117,3 +117,78 @@ func TestCommandRejectsSuppliedIrrelevantZeroAndDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandAcknowledgesLegacyWithoutChangingLedger(t *testing.T) {
+	dir := t.TempDir()
+	backup := t.TempDir()
+	os.Chmod(dir, 0700)
+	os.Chmod(backup, 0700)
+	artifacts := filepath.Join(dir, "artifacts")
+	if err := os.Mkdir(artifacts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ledgerPath := filepath.Join(dir, "ledger.json")
+	limits := generation.LedgerLimits{WindowID: "ack-cli", MaxWindowMicros: 100, MaxReservations: 32}
+	if err := generation.InitializeLedger(ledgerPath, limits, limits.WindowID); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := generation.OpenLedger(ledgerPath, limits, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ledger.Reserve("lost-job", "responses-v1-1", 20); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ledger.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ledger.Close(); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := []string{"-ledger", ledgerPath, "-ledger-id", inv.LedgerID(), "-window", limits.WindowID, "-budget-micros", "100", "-reservations", "32", "-artifacts", artifacts}
+	invoke := func(extra ...string) map[string]any {
+		t.Helper()
+		var out, errs bytes.Buffer
+		if status := run(append(append([]string{}, common...), extra...), &out, &errs); status != 0 {
+			t.Fatalf("status %d: %s %s", status, out.String(), errs.String())
+		}
+		var result map[string]any
+		d := json.NewDecoder(&out)
+		d.UseNumber()
+		if err := d.Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	created := invoke("-operation", "init-artifacts", "-declare-new")
+	control := filepath.Join(dir, "jobs.json")
+	if err = os.WriteFile(control, []byte(`{"version":2,"records":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(control+".lock", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	extra := []string{"-control", control, "-artifact-id", created["artifact_id"].(string)}
+	migrated := invoke(append(append([]string{}, extra...), "-operation", "migrate-legacy", "-backup-directory", backup, "-failure-cooldown", "1m")...)
+	acknowledgment := append(append([]string{}, extra...), "-operation", "acknowledge-legacy", "-control-id", migrated["control_id"].(string), "-expected-revision", migrated["revision"].(json.Number).String(), "-inventory-sha256", inv.Digest(), "-operator", "test-operator", "-reason", "Retain old unknown costs and allow new requests", "-backup-directory", backup, "-acknowledge-unknown-costs")
+	// The explicit declaration is required; an otherwise complete command is refused.
+	if _, err = parseOptions(append(append([]string{}, common...), acknowledgment[:len(acknowledgment)-1]...)); err == nil {
+		t.Fatal("missing explicit acknowledgment accepted")
+	}
+	result := invoke(acknowledgment...)
+	if result["legacy_acknowledged_rows"] != json.Number("1") || result["inventory_sha256"] != inv.Digest() || result["backup_disposition"] != "verified" {
+		t.Fatal("missing verified backup")
+	}
+	reconciled := invoke(append(append([]string{}, extra...), "-operation", "reconcile-control")...)
+	report := reconciled["reconciliation"].(map[string]any)
+	assertReconciliationJSON(t, report, 1, 20, 0, 0, 0, 0, 1)
+	after, err := os.ReadFile(ledgerPath)
+	if err != nil || !bytes.Equal(original, after) {
+		t.Fatal("acknowledgment changed ledger")
+	}
+}

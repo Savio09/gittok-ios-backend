@@ -34,15 +34,16 @@ var (
 // These records hold observations and durable identity, never live dispatch
 // capabilities. No runtime constructor or workflow mutation exists in this slice.
 type controlSnapshot struct {
-	Version         int                          `json:"version"`
-	StoreID         string                       `json:"store_id"`
-	Revision        uint64                       `json:"revision"`
-	LedgerID        string                       `json:"ledger_id"`
-	ArtifactStoreID string                       `json:"artifact_store_id"`
-	Intents         []controlIntent              `json:"intents"`
-	Executions      []controlExecution           `json:"executions"`
-	Migration       legacyAccountingAudit        `json:"migration"`
-	Accounting      *controlAccountingCheckpoint `json:"accounting,omitempty"`
+	LegacyAcknowledgment *legacyAdmissionAcknowledgment `json:"legacy_acknowledgment,omitempty"`
+	Version              int                            `json:"version"`
+	StoreID              string                         `json:"store_id"`
+	Revision             uint64                         `json:"revision"`
+	LedgerID             string                         `json:"ledger_id"`
+	ArtifactStoreID      string                         `json:"artifact_store_id"`
+	Intents              []controlIntent                `json:"intents"`
+	Executions           []controlExecution             `json:"executions"`
+	Migration            legacyAccountingAudit          `json:"migration"`
+	Accounting           *controlAccountingCheckpoint   `json:"accounting,omitempty"`
 }
 
 // The current accounting observation is replaceable; Migration remains the
@@ -448,7 +449,7 @@ func validateControlAccounting(a *controlAccountingCheckpoint, s controlSnapshot
 	return nil
 }
 func validateControlSnapshot(s controlSnapshot) error {
-	if s.Version != 3 || !validArtifactID(s.StoreID) || s.Revision == 0 || !validArtifactID(s.LedgerID) || !validArtifactID(s.ArtifactStoreID) || len(s.Intents) > maxControlRecords || len(s.Executions) > maxControlRecords || validateControlAudit(s.Migration, s.LedgerID) != nil || validateControlAccounting(s.Accounting, s) != nil {
+	if s.Version != 3 || !validArtifactID(s.StoreID) || s.Revision == 0 || !validArtifactID(s.LedgerID) || !validArtifactID(s.ArtifactStoreID) || len(s.Intents) > maxControlRecords || len(s.Executions) > maxControlRecords || validateControlAudit(s.Migration, s.LedgerID) != nil || validateControlAccounting(s.Accounting, s) != nil || validateLegacyAcknowledgment(s) != nil {
 		return errControlSnapshot
 	}
 	executions := map[string]controlExecution{}
@@ -543,6 +544,11 @@ func cloneControlSnapshot(s controlSnapshot) controlSnapshot {
 			v := *e.Publication
 			e.Publication = &v
 		}
+	}
+	if s.LegacyAcknowledgment != nil {
+		a := *s.LegacyAcknowledgment
+		a.Entries = append([]legacyAcknowledgedReservation(nil), a.Entries...)
+		s.LegacyAcknowledgment = &a
 	}
 	if s.Accounting != nil {
 		a := *s.Accounting

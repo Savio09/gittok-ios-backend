@@ -15,23 +15,27 @@ import (
 type StoreAdminOperation string
 
 const (
-	StoreAdminInitArtifacts    StoreAdminOperation = "init-artifacts"
-	StoreAdminInspectArtifacts StoreAdminOperation = "inspect-artifacts"
-	StoreAdminInitControl      StoreAdminOperation = "init-control"
-	StoreAdminMigrateLegacy    StoreAdminOperation = "migrate-legacy"
-	StoreAdminReconcileControl StoreAdminOperation = "reconcile-control"
-	StoreAdminReclaimArtifacts StoreAdminOperation = "reclaim-artifacts"
+	StoreAdminAcknowledgeLegacy StoreAdminOperation = "acknowledge-legacy"
+	StoreAdminInitArtifacts     StoreAdminOperation = "init-artifacts"
+	StoreAdminInspectArtifacts  StoreAdminOperation = "inspect-artifacts"
+	StoreAdminInitControl       StoreAdminOperation = "init-control"
+	StoreAdminMigrateLegacy     StoreAdminOperation = "migrate-legacy"
+	StoreAdminReconcileControl  StoreAdminOperation = "reconcile-control"
+	StoreAdminReclaimArtifacts  StoreAdminOperation = "reclaim-artifacts"
 )
 
 var ErrStoreAdminOptions = errors.New("invalid offline store administration options")
 var ErrStoreAdminRefused = errors.New("offline store administration refused")
 
 type StoreAdminOptions struct {
-	Operation                                      StoreAdminOperation
-	LedgerPath, ArtifactDirectory, ControlPath     string
-	ExpectedLedgerID, ExpectedArtifactID, WindowID string
-	MaxWindowMicros                                int64
-	MaxReservations                                int
+	ExpectedControlID, ExpectedInventorySHA256, Operator, Reason string
+	ExpectedRevision                                             uint64
+	AcknowledgeUnknownCosts                                      bool
+	Operation                                                    StoreAdminOperation
+	LedgerPath, ArtifactDirectory, ControlPath                   string
+	ExpectedLedgerID, ExpectedArtifactID, WindowID               string
+	MaxWindowMicros                                              int64
+	MaxReservations                                              int
 	// DeclareNew asserts first use, never recovery of missing history.
 	DeclareNew bool
 	// DeclareHistoryComplete asserts current authoritative complete history and stopped writers.
@@ -57,14 +61,16 @@ type StoreAdminReclamation struct {
 }
 
 type StoreAdminResult struct {
-	Reconciliation    *StoreAdminReconciliation   `json:"reconciliation,omitempty"`
-	Reclamation       *StoreAdminReclamation      `json:"reclamation,omitempty"`
-	LedgerID          string                      `json:"ledger_id,omitempty"`
-	ArtifactID        string                      `json:"artifact_id,omitempty"`
-	ControlID         string                      `json:"control_id,omitempty"`
-	Revision          uint64                      `json:"revision,omitempty"`
-	BackupPath        string                      `json:"backup_path,omitempty"`
-	BackupDisposition StoreAdminBackupDisposition `json:"backup_disposition,omitempty"`
+	InventorySHA256        string                      `json:"inventory_sha256,omitempty"`
+	LegacyAcknowledgedRows int                         `json:"legacy_acknowledged_rows,omitempty"`
+	Reconciliation         *StoreAdminReconciliation   `json:"reconciliation,omitempty"`
+	Reclamation            *StoreAdminReclamation      `json:"reclamation,omitempty"`
+	LedgerID               string                      `json:"ledger_id,omitempty"`
+	ArtifactID             string                      `json:"artifact_id,omitempty"`
+	ControlID              string                      `json:"control_id,omitempty"`
+	Revision               uint64                      `json:"revision,omitempty"`
+	BackupPath             string                      `json:"backup_path,omitempty"`
+	BackupDisposition      StoreAdminBackupDisposition `json:"backup_disposition,omitempty"`
 }
 
 // AdministerStore owns the existing ledger for the entire operation and reverse
@@ -91,6 +97,7 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 		return result, ErrStoreAdminRefused
 	}
 	result.LedgerID = inventory.LedgerID()
+	result.InventorySHA256 = inventory.Digest()
 	if o.Operation == StoreAdminInitArtifacts {
 		if err = initializeArtifactStore(o.ArtifactDirectory); err != nil {
 			return result, err
@@ -123,6 +130,14 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 				result.BackupDisposition = StoreAdminBackupVerified
 			}
 		}
+	case StoreAdminAcknowledgeLegacy:
+		control, result.BackupPath, err = acknowledgeLegacyStore(o.ControlPath, ledger, artifacts, legacyAcknowledgmentOptions{o.ExpectedControlID, o.ExpectedRevision, o.ExpectedInventorySHA256, o.Operator, o.Reason}, o.BackupDirectory, now)
+		if result.BackupPath != "" {
+			result.BackupDisposition = StoreAdminBackupUnconfirmed
+			if err == nil {
+				result.BackupDisposition = StoreAdminBackupVerified
+			}
+		}
 	case StoreAdminReconcileControl, StoreAdminReclaimArtifacts:
 		control, err = openReconciledControlStore(o.ControlPath, ledger, artifacts, now)
 	}
@@ -143,7 +158,10 @@ func AdministerStore(options StoreAdminOptions) (result StoreAdminResult, err er
 	}
 	result.ControlID = snapshot.StoreID
 	result.Revision = snapshot.Revision
-	if o.Operation == StoreAdminReconcileControl {
+	if snapshot.LegacyAcknowledgment != nil {
+		result.LegacyAcknowledgedRows = len(snapshot.LegacyAcknowledgment.Entries)
+	}
+	if o.Operation == StoreAdminReconcileControl || o.Operation == StoreAdminAcknowledgeLegacy {
 		result.Reconciliation = projectStoreAdminReconciliation(snapshot)
 	}
 	return result, nil
@@ -169,12 +187,19 @@ func validateStoreAdminOptions(o StoreAdminOptions) (StoreAdminOptions, error) {
 		if !o.DeclareNew {
 			return bad()
 		}
-	case StoreAdminMigrateLegacy, StoreAdminReconcileControl, StoreAdminReclaimArtifacts:
+	case StoreAdminMigrateLegacy, StoreAdminReconcileControl, StoreAdminReclaimArtifacts, StoreAdminAcknowledgeLegacy:
 		controlOp = true
 		if o.DeclareNew {
 			return bad()
 		}
 	default:
+		return bad()
+	}
+	if o.Operation == StoreAdminAcknowledgeLegacy {
+		if !o.AcknowledgeUnknownCosts || !validArtifactID(o.ExpectedControlID) || !validSHA256Digest(o.ExpectedInventorySHA256) || o.ExpectedRevision == 0 || !acknowledgmentText(o.Operator, 128) || !acknowledgmentText(o.Reason, 1024) || o.FailureCooldown != 0 {
+			return bad()
+		}
+	} else if o.AcknowledgeUnknownCosts || o.ExpectedControlID != "" || o.ExpectedInventorySHA256 != "" || o.ExpectedRevision != 0 || o.Operator != "" || o.Reason != "" {
 		return bad()
 	}
 	if o.DeclareHistoryComplete != (o.Operation == StoreAdminReclaimArtifacts) {
@@ -194,7 +219,7 @@ func validateStoreAdminOptions(o StoreAdminOptions) (StoreAdminOptions, error) {
 		if o.FailureCooldown < time.Second || o.FailureCooldown > time.Hour {
 			return bad()
 		}
-	} else if o.BackupDirectory != "" || o.FailureCooldown != 0 {
+	} else if o.Operation != StoreAdminAcknowledgeLegacy && (o.BackupDirectory != "" || o.FailureCooldown != 0) {
 		return bad()
 	}
 	var err error
@@ -235,7 +260,7 @@ func validateStoreAdminOptions(o StoreAdminOptions) (StoreAdminOptions, error) {
 			}
 		}
 	}
-	if o.Operation == StoreAdminMigrateLegacy {
+	if o.Operation == StoreAdminMigrateLegacy || o.Operation == StoreAdminAcknowledgeLegacy {
 		o.BackupDirectory, err = adminDirectory(o.BackupDirectory)
 		if err != nil {
 			return bad()

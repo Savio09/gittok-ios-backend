@@ -26,6 +26,10 @@ Operations:
   init-control: -control -artifact-id -declare-new (zero ledger history required)
   migrate-legacy: -control -artifact-id -backup-directory -failure-cooldown
     Control IS the legacy journal; migration replaces it IN PLACE.
+  acknowledge-legacy: -control -artifact-id -control-id -expected-revision
+    -inventory-sha256 -operator -reason -backup-directory -acknowledge-unknown-costs
+    Pre-activation ONLY: permit new requests while retaining exact unknown
+    legacy reservations and their full costs. Never settles or resets history.
   reconcile-control: -control -artifact-id (MUTATING offline reconciliation)
   reclaim-artifacts: -control -artifact-id -declare-history-complete
     Assert current authoritative complete history, no known omitted/newer history,
@@ -70,7 +74,7 @@ func run(args []string, out, stderr io.Writer) int {
 func parseOptions(args []string) (walkthrough.StoreAdminOptions, error) {
 	var o walkthrough.StoreAdminOptions
 	bad := walkthrough.ErrStoreAdminOptions
-	if len(args) > 32 {
+	if len(args) > 64 {
 		return o, bad
 	}
 	for _, a := range args {
@@ -99,6 +103,19 @@ func parseOptions(args []string) (walkthrough.StoreAdminOptions, error) {
 	str("control", &o.ControlPath)
 	str("artifact-id", &o.ExpectedArtifactID)
 	str("backup-directory", &o.BackupDirectory)
+	str("control-id", &o.ExpectedControlID)
+	str("inventory-sha256", &o.ExpectedInventorySHA256)
+	str("operator", &o.Operator)
+	str("reason", &o.Reason)
+	register("expected-revision", func(v string) (err error) { o.ExpectedRevision, err = strconv.ParseUint(v, 10, 64); return })
+	fs.BoolFunc("acknowledge-unknown-costs", "", func(v string) (err error) {
+		if seen["acknowledge-unknown-costs"] {
+			return bad
+		}
+		seen["acknowledge-unknown-costs"] = true
+		o.AcknowledgeUnknownCosts, err = strconv.ParseBool(v)
+		return
+	})
 	register("budget-micros", func(v string) (err error) { o.MaxWindowMicros, err = strconv.ParseInt(v, 10, 64); return })
 	register("reservations", func(v string) (err error) { o.MaxReservations, err = strconv.Atoi(v); return })
 	register("failure-cooldown", func(v string) (err error) { o.FailureCooldown, err = time.ParseDuration(v); return })
@@ -144,6 +161,13 @@ func parseOptions(args []string) (walkthrough.StoreAdminOptions, error) {
 		allowed["artifact-id"] = true
 		allowed["backup-directory"] = true
 		allowed["failure-cooldown"] = true
+	case walkthrough.StoreAdminAcknowledgeLegacy:
+		if !o.AcknowledgeUnknownCosts {
+			return o, bad
+		}
+		for _, name := range []string{"control", "artifact-id", "control-id", "expected-revision", "inventory-sha256", "operator", "reason", "backup-directory", "acknowledge-unknown-costs"} {
+			allowed[name] = true
+		}
 	case walkthrough.StoreAdminReclaimArtifacts:
 		if !o.DeclareHistoryComplete {
 			return o, bad

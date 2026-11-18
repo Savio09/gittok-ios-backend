@@ -44,7 +44,7 @@ func (s *controlStore) persistRuntimeSnapshotLocked(expected uint64, candidate c
 	}
 	oldFixed, _ := json.Marshal(s.snapshot.Migration)
 	newFixed, _ := json.Marshal(candidate.Migration)
-	if candidate.Version != s.snapshot.Version || candidate.StoreID != s.snapshot.StoreID || candidate.LedgerID != s.snapshot.LedgerID || candidate.ArtifactStoreID != s.snapshot.ArtifactStoreID || !bytes.Equal(oldFixed, newFixed) {
+	if !sameLegacyAcknowledgment(candidate.LegacyAcknowledgment, s.snapshot.LegacyAcknowledgment) || candidate.Version != s.snapshot.Version || candidate.StoreID != s.snapshot.StoreID || candidate.LedgerID != s.snapshot.LedgerID || candidate.ArtifactStoreID != s.snapshot.ArtifactStoreID || !bytes.Equal(oldFixed, newFixed) {
 		return errControlSnapshot
 	}
 	candidate.Revision = expected + 1

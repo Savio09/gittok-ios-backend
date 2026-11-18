@@ -18,9 +18,13 @@ func successorDisposition(snapshot controlSnapshot, i controlIntent, inventory g
 	if snapshot.Accounting == nil || !barriers.valid || len(barriers.global) > 0 {
 		return "accounting_unresolved"
 	}
+	acknowledged, err := acknowledgedLegacyKeys(snapshot, inventory)
+	if err != nil {
+		return "accounting_unresolved"
+	}
 	unresolved := make(map[string]bool)
 	for _, row := range snapshot.Accounting.Entries {
-		if row.GlobalReviewRequired {
+		if row.GlobalReviewRequired && !acknowledged[row.Key] {
 			return "accounting_unresolved"
 		}
 		if row.ReviewRequired {

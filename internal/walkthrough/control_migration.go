@@ -343,6 +343,9 @@ type controlLegacyBackup struct {
 }
 
 func createControlLegacyBackup(directory string, s *controlStore, id string, version int, data []byte) (*controlLegacyBackup, error) {
+	return createControlBackup(directory, s, id+".legacy-v"+strconv.Itoa(version)+".json", data)
+}
+func createControlBackup(directory string, s *controlStore, name string, data []byte) (*controlLegacyBackup, error) {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return nil, errControlStoreUnavailable
 	}
@@ -358,7 +361,7 @@ func createControlLegacyBackup(directory string, s *controlStore, id string, ver
 	if err != nil {
 		return nil, errControlStoreUnavailable
 	}
-	b := &controlLegacyBackup{root: root, path: canonical, name: id + ".legacy-v" + strconv.Itoa(version) + ".json", digest: sha256.Sum256(data)}
+	b := &controlLegacyBackup{root: root, path: canonical, name: name, digest: sha256.Sum256(data)}
 	b.dir, err = root.Open(".")
 	if err != nil {
 		b.close()
