@@ -69,6 +69,15 @@ func (s *workerStageTimer) complete(now time.Time) {
 }
 func (s *workerStageTimer) finish() { s.complete(s.now()) }
 
+// Only a bounded numeric status is exposed; provider bodies and error strings stay private.
+func providerErrorStatus(err error) int {
+	var response *ProviderStatusError
+	if errors.As(err, &response) && response != nil && response.Status >= 100 && response.Status <= 599 {
+		return response.Status
+	}
+	return 0
+}
+
 func workerDiagnosticOutcome(known bool, state executionState, reason string, err error) (string, string) {
 	if known {
 		switch {
@@ -131,6 +140,6 @@ func (q *queuedExecution) observeExecution(completed bool) {
 	s.unlockControl()
 	status, category := workerDiagnosticOutcome(known, state, reason, err)
 	d.emit("walkthrough_execution_observed", slog.String("control_state", status), slog.String("reason", category), slog.Bool("worker_started", d.started),
-		slog.Int64("provider_http_attempts", d.provider.attempts), slog.Float64("provider_http_ms", diagnosticMillis(d.provider.elapsed)),
+		slog.Int("provider_error_http_status", providerErrorStatus(err)), slog.Int64("provider_http_attempts", d.provider.attempts), slog.Float64("provider_http_ms", diagnosticMillis(d.provider.elapsed)),
 		slog.Int64("provider_request_body_bytes", d.provider.requestBytes), slog.Int64("provider_body_bytes_read", d.provider.readBytes))
 }

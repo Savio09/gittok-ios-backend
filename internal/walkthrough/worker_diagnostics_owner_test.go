@@ -82,7 +82,7 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 	if last["msg"] != "walkthrough_execution_observed" || last["control_state"] != state || last["reason"] != reason || last["worker_started"] != started {
 		t.Fatalf("terminal event %+v", last)
 	}
-	for _, key := range []string{"provider_http_attempts", "provider_http_ms", "provider_request_body_bytes", "provider_body_bytes_read"} {
+	for _, key := range []string{"provider_error_http_status", "provider_http_attempts", "provider_http_ms", "provider_request_body_bytes", "provider_body_bytes_read"} {
 		value, ok := last[key].(float64)
 		if !ok || value < 0 || !started && value != 0 {
 			t.Fatalf("invalid provider aggregate %s: %+v", key, last)
@@ -107,7 +107,7 @@ func checkDiagnosticOutcome(t *testing.T, text, id, state, reason string, starte
 		case "walkthrough_accounting_observed", "walkthrough_accounting_unavailable":
 			continue
 		case "walkthrough_execution_observed":
-			allowed += "control_state|reason|worker_started|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
+			allowed += "control_state|reason|worker_started|provider_error_http_status|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
 		default:
 			t.Fatalf("unknown event %+v", r)
 		}
