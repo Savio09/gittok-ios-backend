@@ -81,6 +81,7 @@ type Result struct {
 
 // Service has no mutable request state and may be shared by HTTP handlers.
 type Service struct {
+	traceDir   string
 	github     GitHub
 	timeout    time.Duration
 	limits     Limits

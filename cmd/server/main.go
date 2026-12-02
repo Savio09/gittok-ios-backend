@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -110,7 +111,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, err
 	}
-	server := &http.Server{Addr: ":" + strconv.Itoa(cfg.Port), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; walkthrough mode: %s", preview.description, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close}, nil
 }
@@ -255,6 +256,7 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 		return configuredPreview{}, fmt.Errorf("preview cache: %w", err)
 	}
 	svc.UseCache(cache)
+	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
 	policy, err := analysis.SourceSnapshotPolicySHA256(analysisLimits)
 	if err != nil {
 		return configuredPreview{}, err

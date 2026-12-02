@@ -300,10 +300,15 @@ func (c *PreviewCache) read(name string) (cacheEntry, int64, error) {
 // expired, corrupt, from another builder version or for another identity is
 // removed and reported as a miss.
 func (c *PreviewCache) Get(k CacheKey) (apimodel.RepoPreview, bool) {
+	p, _, ok := c.getWithRevision(k)
+	return p, ok
+}
+
+func (c *PreviewCache) getWithRevision(k CacheKey) (apimodel.RepoPreview, string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.getLocked(k)
-	return e.Preview, ok
+	return e.Preview, e.Commit, ok
 }
 
 func (c *PreviewCache) getLocked(k CacheKey) (cacheEntry, bool) {

@@ -184,6 +184,7 @@ type SourceContext struct {
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
+	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
 	SourceContext *SourceContext `json:"source_context,omitempty"`
 	// Presentation marks an accepted story separately from a source report.
 	Presentation string   `json:"presentation,omitempty"`

@@ -44,7 +44,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	key := CacheKey{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name}
 	cacheable := s.cache != nil && repo.ID > 0
 	if cacheable {
-		p, ok := s.cache.Get(key)
+		p, ok := s.cachedPreview(key)
 		s.observeCacheLookup(requestCacheLookup, ok)
 		if err := ctx.Err(); err != nil {
 			return apimodel.RepoPreview{}, err
@@ -64,7 +64,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		// caller's lookup missed: serve it as the hit it is, without restoring
 		// it (its provenance and expiry stay those of the original capture).
 		if cacheable {
-			p, ok := s.cache.Get(key)
+			p, ok := s.cachedPreview(key)
 			s.observeCacheLookup(workCacheLookup, ok)
 			if err := ctx.Err(); err != nil {
 				return apimodel.RepoPreview{}, false, err
@@ -87,7 +87,10 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		source, _ = a.SourceSnapshot()
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
-	store := func(p apimodel.RepoPreview) { s.cache.putWithSource(key, commit, captured, p, source) }
+	store := func(p apimodel.RepoPreview) {
+		p.SourceTrace = nil
+		s.cache.putWithSource(key, commit, captured, p, source)
+	}
 	if s.flights != nil {
 		return s.flights.do(ctx, key, run, store)
 	}
@@ -112,6 +115,9 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 	if err := ctx.Err(); err != nil {
 		return apimodel.RepoPreview{}, err
 	}
+	if a.Inspection.Revision.Resolved {
+		s.attachTrace(&p, a.Inspection.Revision.Ref)
+	}
 	return p, nil
 }
 
@@ -123,4 +129,12 @@ func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 s
 		return SourceSnapshot{}, false
 	}
 	return s.cache.source(SourceIdentity{RepoID: repoID, Owner: owner, Name: name, Commit: commit}, policySHA256)
+}
+
+func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
+	p, commit, ok := s.cache.getWithRevision(key)
+	if ok {
+		s.attachTrace(&p, commit)
+	}
+	return p, ok
 }
