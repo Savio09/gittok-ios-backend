@@ -77,7 +77,12 @@ func assertComposedWorkerDiagnostics(t *testing.T, text, reason string, fake *se
 			}
 		case "walkthrough_execution_observed":
 			observed++
-			allowed += "control_state|reason|worker_started|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
+			allowed += "control_state|reason|worker_started|provider_error_http_status|provider_http_attempts|provider_http_ms|provider_request_body_bytes|provider_body_bytes_read|"
+			// The success and transport-error fixtures both lack a provider
+			// HTTP error response. Only its bounded numeric sentinel is valid.
+			if record["provider_error_http_status"] != float64(0) {
+				t.Fatal("unexpected provider error HTTP status")
+			}
 			for _, key := range []string{"provider_http_attempts", "provider_http_ms", "provider_request_body_bytes", "provider_body_bytes_read"} {
 				if value, ok := record[key].(float64); !ok || value < 0 {
 					t.Fatalf("missing or invalid consumed provider aggregate %s", key)
