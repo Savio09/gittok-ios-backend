@@ -1,0 +1,135 @@
+"""Operator-side admission, staging and read-only HTTP checks for the pinned 2048 candidate."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import urlencode
+import urllib.request
+import uuid
+import zipfile
+
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE.parent/"azure_cleanup"))
+from azure import NoRedirect, now, write_once
+from infra import load
+from watch import owned, timestamp
+
+COMMIT="478b6ec346e3787f589e4af751378d06ded4cbbc"
+BROWSER_SHA="7d535ef2947b164e5cc9a3803da693defbc59a25f968e74e2c180c8263c1a644"
+GOOGLE_ZIP_BYTES=132090545
+
+
+def checked_input(review, bundle):
+    meta=json.loads(review.read_bytes())
+    if (meta["repo_id"],meta["commit"],meta["entry"])!=(17446152,COMMIT,"index.html"):
+        raise ValueError("unexpected repository identity")
+    with zipfile.ZipFile(bundle) as z:
+        if sorted(z.namelist())!=sorted(meta["assets"]) or len(z.infolist())!=27:
+            raise ValueError("unexpected source bundle")
+        for info in z.infolist():
+            if info.file_size>1<<20 or hashlib.sha256(z.read(info)).hexdigest()!=meta["assets"][info.filename]:
+                raise ValueError("source no longer matches its review")
+    return meta
+
+
+def reserve(args):
+    checked_input(args.review,args.bundle)
+    if not json.loads((args.qualification/"qualification.json").read_text())["pass"]:
+        raise ValueError("cleanup qualification required")
+    if hashlib.sha256(args.browser.read_bytes()).hexdigest()!=BROWSER_SHA:
+        raise ValueError("wrong browser payload")
+    # Include the Google archive download and allowance for control traffic,
+    # media and uploads. Unsent runtime bytes still count in this upper bound.
+    if GOOGLE_ZIP_BYTES+args.browser.stat().st_size+args.bundle.stat().st_size+32*(1<<20)>250*(1<<20):
+        raise ValueError("candidate exceeds the experiment transfer ceiling")
+    hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in
+            (HERE/"manifest.json",HERE/"preflight.py",HERE.parent/"azure_cleanup/watch.py",args.review,args.bundle)}
+    hashes["browser"]=BROWSER_SHA
+    digest=hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
+    args.state.mkdir(mode=0o700)
+    attempt=subprocess.check_output([args.probe,"-mode","reserve-candidate","-ledger",str(args.ledger),"-policy-digest",digest],text=True).strip()
+    if not re.fullmatch("[0-9a-f]{32}",attempt):raise ValueError("invalid receipt")
+    write_once(args.state/"reservation.json",{"attempt":attempt,"purpose":"static-web-capture","max_usd":1.0,
+               "max_transfer_bytes":250<<20,"policy_digest":digest,"hashes":hashes})
+    print("Reserved $1 for one bounded 2048 attempt.",flush=True)
+
+
+def upload(c,sid,name,data):
+    if not re.fullmatch("[a-zA-Z0-9_.-]+",name) or len(data)>5<<20:
+        raise ValueError("upload outside per-request limits")
+    query=urlencode({"path":"/tmp/gittok-static/"+name,"createDirs":"true","api-version":"2026-09-01-preview"})
+    req=urllib.request.Request(c.base+f"sandboxes/{sid}/files?"+query,method="POST",data=data,
+        headers={"Content-Type":"application/octet-stream","Authorization":"Bearer "+c.data_token})
+    with urllib.request.build_opener(NoRedirect).open(req,timeout=25) as r:
+        if r.status not in (200,201,204):
+            raise ValueError("file transfer failed")
+
+
+def execute(c,sid,command):
+    status,body=c.data("POST","sandboxes/"+sid+"/executeShellCommand",{"command":command})
+    if status!=200 or body.get("exitCode")!=0:
+        raise RuntimeError(f"trusted command failed, HTTP {status}, exit {body.get('exitCode')}: {str(body.get('stderr',body.get('error',{})))[:450]}")
+    return body["stdout"].strip()
+
+
+def verified_live(c,sid):
+    status,live=c.data("GET","sandboxes/"+sid)
+    if status!=200 or live.get("id")!=sid or not owned(live,c.attempt,"static-web-capture"):
+        raise ValueError("unverified candidate instance")
+    egress=live.get("egressPolicy") or {}
+    http=egress.get("http") or {}
+    transport=egress.get("transportRules") or {}
+    if (http.get("defaultAction"),http.get("enforcementMode"),http.get("trafficInspection"),transport.get("defaultAction"))!=("Deny","Enforced","Full","Deny"):
+        raise ValueError("requested network policy was not returned")
+    if any(live.get(x) for x in ("ports","volumes","agentIdentity","credentialRefs","connections","identitySettings")):
+        raise ValueError("unexpected target capability")
+    if live["lifecycle"]["autoDeletePolicy"].get("deleteIntervalInSeconds")!=600:
+        raise ValueError("incorrect fallback duration")
+    return live
+
+
+def stage(args):
+    meta=checked_input(args.review,args.bundle)
+    c=load(args.state)
+    c.empty()
+    armed=json.loads((args.state/"armed.json").read_text())
+    if armed["attempt"]!=c.attempt or not 0<=(now()-timestamp(armed["utc"])).total_seconds()<90:
+        raise ValueError("independent cleanup is not armed")
+    os.kill(armed["pid"],0)
+    manifest=json.loads((HERE/"manifest.json").read_text())
+    manifest["labels"]["attempt"]=c.attempt
+    write_once(args.state/"create-claimed.json",{"attempt":c.attempt,"utc":now().isoformat()})
+    status,body=c.data("POST","sandboxes",manifest)
+    if status not in (200,201,202):raise RuntimeError(f"create rejected: HTTP {status} {body.get('error',{})}")
+    sid=str(uuid.UUID(body["id"]))
+    write_once(args.state/"instance.json",{"id":sid,"attempt":c.attempt})
+    try:
+        live=verified_live(c,sid)
+        print("Azure candidate is owned and restricted.",flush=True)
+        for name,path in (("source.zip",args.bundle),("review.json",args.review),("preflight.py",HERE/"preflight.py")):
+            upload(c,sid,name,path.read_bytes())
+        report=json.loads(execute(c,sid,"python3 -I /tmp/gittok-static/preflight.py"))
+        if report["repo_id"]!=meta["repo_id"] or report["commit"]!=meta["commit"] or report["verified_http_bytes"]!=586714 or report["verified_http_files"]!=27:
+            raise ValueError("HTTP asset receipt mismatch")
+        write_once(args.state/"http.json",dict(report,created=live["createdAt"],attempt=c.attempt,id=sid))
+        print(json.dumps(report),flush=True)
+    except BaseException:
+        write_once(args.state/"release.json",{"id":sid,"attempt":c.attempt})
+        raise
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("mode",choices=["reserve","stage"])
+    for name in ("state","review","bundle"):
+        parser.add_argument("--"+name,type=Path,required=True)
+    parser.add_argument("--probe")
+    for name in ("qualification","ledger","browser"):
+        parser.add_argument("--"+name,type=Path)
+    args=parser.parse_args()
+    (reserve if args.mode=="reserve" else stage)(args)

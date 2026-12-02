@@ -15,27 +15,27 @@ def timestamp(value):
     return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def labels(attempt):
-    return {"attempt": attempt, "purpose": "independent-expiry", "project": "gittok", "experiment": "sav53"}
+def labels(attempt, purpose="independent-expiry"):
+    return {"attempt": attempt, "purpose": purpose, "project": "gittok", "experiment": "sav53"}
 
 
-def owned(instance, attempt):
+def owned(instance, attempt, purpose="independent-expiry"):
     source = instance.get("labels") or {}
-    return all(source.get(k) == v for k, v in labels(attempt).items())
+    return all(source.get(k) == v for k, v in labels(attempt,purpose).items())
 
 
 def absent(status, body):
     return status in (404, 410) and body.get("error", {}).get("code") == "SandboxNotFound"
 
 
-def find_target(client, oldest):
+def find_target(client, oldest, purpose="independent-expiry"):
     until = time.monotonic() + 150
     while time.monotonic() < until:
         status, body = client.data("GET", "sandboxes")
         if status == 200:
             if not isinstance(body.get("value"), list) or body.get("nextLink"):
                 raise ValueError("incomplete sandbox inventory")
-            found = [x for x in body["value"] if owned(x, client.attempt)]
+            found = [x for x in body["value"] if owned(x, client.attempt, purpose)]
             if len(found) > 1:
                 raise ValueError("duplicate attempt labels")
             if found:
@@ -50,15 +50,25 @@ def find_target(client, oldest):
 def watch(state):
     c = load(state)
     c.empty()
+    record = json.loads((state/"reservation.json").read_text())
+    purpose = record.get("purpose", "independent-expiry")
+    if purpose not in ("independent-expiry", "static-web-capture"):
+        raise ValueError("unsupported cleanup policy")
     armed = now()
     write_once(state / "armed.json", {"attempt": c.attempt, "utc": armed.isoformat(), "pid": os.getpid()})
     print("Independent cleanup is armed.", flush=True)
-    sid, created = find_target(c, armed)
+    sid, created = find_target(c, armed, purpose)
     path = "sandboxes/" + sid
     # Schedule from Azure creation time. The five-second lead includes
     # ownership readback, delete latency and the observable NotFound response.
-    target_time = created + dt.timedelta(seconds=115)
-    time.sleep(max(0, (target_time - now()).total_seconds()))
+    target_time = created + dt.timedelta(seconds=595 if purpose == "static-web-capture" else 115)
+    while now() < target_time:
+        release = state/"release.json"
+        if purpose == "static-web-capture" and release.exists():
+            stop = json.loads(release.read_text())
+            if stop == {"attempt":c.attempt,"id":sid}:
+                break
+        time.sleep(min(0.25, max(0,(target_time-now()).total_seconds())))
     delete_at = None
     first_absence = None
     until = time.monotonic() + 35
@@ -69,7 +79,7 @@ def watch(state):
                 first_absence = now()
                 break
             if status == 200:
-                if not owned(live, c.attempt) or live["id"] != sid or timestamp(live["createdAt"]) != created:
+                if not owned(live, c.attempt,purpose) or live["id"] != sid or timestamp(live["createdAt"]) != created:
                     raise ValueError("ownership changed")
                 if delete_at is None:
                     status, _ = c.data("DELETE", path)

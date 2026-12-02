@@ -34,7 +34,7 @@ func run(mode, dir, receipt, policy string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	switch mode {
-	case "check", "init-ledger", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process":
+	case "check", "init-ledger", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate":
 	default:
 		return errors.New("invalid probe mode")
 	}
@@ -88,6 +88,9 @@ func run(mode, dir, receipt, policy string) error {
 	}
 	if mode == "reconcile-process" {
 		return reconcileProcess(ctx, a, store, receipt)
+	}
+	if mode == "reserve-candidate" {
+		return reserveCleanup(ctx, a, store, policy, "2048-runtime-v1", 1000000)
 	}
 	if mode == "reserve-process" {
 		return reserveCleanup(ctx, a, store, policy, "standalone-cleanup-v1", 250000)

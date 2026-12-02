@@ -70,7 +70,11 @@ func reserveCleanup(ctx context.Context, a api, ledger *sandbox.Experiment, dige
 	if err := a.emptyInventory(ctx); err != nil {
 		return err
 	}
-	id, fresh, err := ledger.Reserve("sav53-operator", key, content, sandbox.Exposure{MaxMicros: amount, TransferBytes: 16 << 20})
+	transfer := int64(16 << 20)
+	if key == "2048-runtime-v1" {
+		transfer = 250 << 20
+	}
+	id, fresh, err := ledger.Reserve("sav53-operator", key, content, sandbox.Exposure{MaxMicros: amount, TransferBytes: transfer})
 	if err != nil {
 		return err
 	}
