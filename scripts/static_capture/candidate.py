@@ -104,7 +104,11 @@ def stage(args):
     manifest["labels"]["attempt"]=c.attempt
     write_once(args.state/"create-claimed.json",{"attempt":c.attempt,"utc":now().isoformat()})
     status,body=c.data("POST","sandboxes",manifest)
-    if status not in (200,201,202):raise RuntimeError(f"create rejected: HTTP {status} {body.get('error',{})}")
+    if status not in (200,201,202):
+        error=body.get("error",{})
+        write_once(args.state/"provider-error.json",{"http_status":status,"error_code":error.get("code"),
+                   "message":str(error.get("message",""))[:512],"attempt":c.attempt})
+        raise RuntimeError(f"create rejected: HTTP {status} {error.get('code')} {error.get('message')}")
     sid=str(uuid.UUID(body["id"]))
     write_once(args.state/"instance.json",{"id":sid,"attempt":c.attempt})
     try:

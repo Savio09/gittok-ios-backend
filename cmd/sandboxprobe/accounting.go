@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Savio09/gittok-ios-backend/internal/sandbox"
 )
@@ -71,7 +72,7 @@ func reserveCleanup(ctx context.Context, a api, ledger *sandbox.Experiment, dige
 		return err
 	}
 	transfer := int64(16 << 20)
-	if key == "2048-runtime-v1" {
+	if strings.HasPrefix(key, "2048-runtime-") {
 		transfer = 250 << 20
 	}
 	id, fresh, err := ledger.Reserve("sav53-operator", key, content, sandbox.Exposure{MaxMicros: amount, TransferBytes: transfer})
@@ -170,6 +171,42 @@ func reconcileProcess(ctx context.Context, a api, ledger *sandbox.Experiment, di
 	status, _ := a.call(ctx, http.MethodGet, "sandboxes/"+result.ID, nil, nil)
 	if status != 404 && status != 410 {
 		return fmt.Errorf("sandbox absence not confirmed (HTTP %d)", status)
+	}
+	if err := a.emptyInventory(ctx); err != nil {
+		return err
+	}
+	return ledger.ConfirmTeardown(id)
+}
+
+// A sizing validation rejection is a definite non-create. A timeout, 5xx or
+// ambiguous provider error must leave the reservation unresolved.
+func reconcileSizeRejection(ctx context.Context, a api, ledger *sandbox.Experiment, path string) error {
+	var r struct {
+		Attempt string
+		Digest  string `json:"policy_digest"`
+		Key     string `json:"request_key"`
+		Status  int    `json:"http_status"`
+		Code    string `json:"error_code"`
+		Message string
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := json.NewDecoder(io.LimitReader(f, 8192)).Decode(&r); err != nil {
+		return err
+	}
+	if r.Status != 400 || r.Code != "InvalidRequest" || r.Key != "2048-runtime-v1" || r.Message != "Sandbox disk size (5120 MiB) is smaller than disk image minimum size (9072 MiB). Requested disk must be >= the disk image size." {
+		return errors.New("receipt is not the recorded disk-size rejection")
+	}
+	content, err := cleanupFingerprint(a.group, r.Key, r.Digest)
+	if err != nil {
+		return err
+	}
+	id, err := ledger.ReservationID("sav53-operator", r.Key, content)
+	if err != nil || id != r.Attempt {
+		return errors.New("unknown candidate attempt")
 	}
 	if err := a.emptyInventory(ctx); err != nil {
 		return err
