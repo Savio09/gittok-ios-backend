@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,7 +11,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
@@ -38,7 +42,35 @@ func readReview(input io.Reader) (sandbox.StaticReview, error) {
 	return r, nil
 }
 
-func run(reviewPath string) error {
+// Export only the allowlisted bytes that AcquireStatic validated. A hard link
+// publishes the completed archive atomically without overwriting an old bundle.
+func exportBundle(dest string, bundle *sandbox.StaticSource) error {
+	file, err := os.CreateTemp(filepath.Dir(dest), ".static-bundle-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	w := zip.NewWriter(file)
+	for _, name := range slices.Sorted(maps.Keys(bundle.Files)) {
+		entry, err := w.Create(name)
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(entry, bundle.Files[name]); err != nil {
+			return err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	return os.Link(file.Name(), dest)
+}
+
+func run(reviewPath, dest string) error {
 	f, err := os.Open(reviewPath)
 	if err != nil {
 		return err
@@ -58,6 +90,11 @@ func run(reviewPath string) error {
 	if err != nil {
 		return err
 	}
+	if dest != "" {
+		if err := exportBundle(dest, bundle); err != nil {
+			return err
+		}
+	}
 	total := 0
 	for _, data := range bundle.Files {
 		total += len(data)
@@ -74,12 +111,13 @@ func run(reviewPath string) error {
 
 func main() {
 	review := flag.String("review", "", "path to the operator's pinned static-web review")
+	dest := flag.String("bundle", "", "write verified files to a new ZIP for a sandbox upload")
 	flag.Parse()
 	if *review == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*review); err != nil {
+	if err := run(*review, *dest); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
