@@ -1,4 +1,5 @@
 """Index tracked Python definitions and resolve call sites without importing target modules."""
+
 import ast
 import hashlib
 import json
@@ -21,7 +22,9 @@ def scan(root, commit):
     files = {}
     blocks = {}
     calls = []
-    project = jedi.Project(root, sys_path=[str(root)], smart_sys_path=False, load_unsafe_extensions=False)
+    project = jedi.Project(
+        root, sys_path=[str(root)], smart_sys_path=False, load_unsafe_extensions=False
+    )
     jedi.settings.auto_import_modules = []
     rows = git(root, "ls-tree", "-rz", "--long", "HEAD").split(b"\0")
     if len(rows) > 5001:
@@ -52,24 +55,43 @@ def scan(root, commit):
         script = jedi.Script(source, path=root / path, project=project)
         visit(tree, None, source.splitlines(), path, root, script, blocks, calls)
     edges = [e for e in calls if e.get("to") in blocks]
-    return {"commit": commit, "indexer": "jedi", "version": jedi.__version__,
-            "files": files, "blocks": blocks, "edges": edges, "callSites": len(calls),
-            "unresolvedOrExternal": len(calls) - len(edges)}
+    return {
+        "commit": commit,
+        "indexer": "jedi",
+        "version": jedi.__version__,
+        "files": files,
+        "blocks": blocks,
+        "edges": edges,
+        "callSites": len(calls),
+        "unresolvedOrExternal": len(calls) - len(edges),
+    }
 
 
 def visit(node, owner, lines, path, root, script, blocks, calls):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         owner = f"{path}:{node.lineno}"
-        blocks[owner] = {"name": node.name, "path": path, "start": node.lineno, "end": node.end_lineno}
+        blocks[owner] = {
+            "name": node.name,
+            "path": path,
+            "start": node.lineno,
+            "end": node.end_lineno,
+        }
     if isinstance(node, ast.Call) and owner:
         fn = node.func
         edge = {"from": owner, "line": node.lineno}
         calls.append(edge)
         if isinstance(fn, (ast.Name, ast.Attribute)):
             # AST columns are UTF-8 byte offsets. Jedi positions count text characters.
-            column = len(lines[fn.end_lineno - 1].encode()[:fn.end_col_offset].decode()) - 1
+            column = (
+                len(lines[fn.end_lineno - 1].encode()[: fn.end_col_offset].decode()) - 1
+            )
             targets = script.goto(fn.end_lineno, column, follow_imports=True)
-            if len(targets) == 1 and targets[0].type in ("class", "function") and targets[0].module_path and targets[0].line:
+            if (
+                len(targets) == 1
+                and targets[0].type in ("class", "function")
+                and targets[0].module_path
+                and targets[0].line
+            ):
                 try:
                     target_path = targets[0].module_path.relative_to(root)
                 except ValueError:
@@ -87,5 +109,14 @@ if __name__ == "__main__":
     if len(data) > 2 << 20:
         raise ValueError("index exceeds export ceiling")
     Path(output).write_bytes(data)
-    print(json.dumps({"commit": commit, "sha256": hashlib.sha256(data).hexdigest(),
-                      "bytes": len(data), "indexer": graph["indexer"], "version": graph["version"]}))
+    print(
+        json.dumps(
+            {
+                "commit": commit,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+                "indexer": graph["indexer"],
+                "version": graph["version"],
+            }
+        )
+    )

@@ -1,4 +1,5 @@
 """Operator entry point for one watched Azure indexing lease and its verified export."""
+
 import argparse
 import gzip
 import hashlib
@@ -14,14 +15,34 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "static_capture"))
-from candidate import NoRedirect, create_owned, execute, load, upload, verified_live, write_once
+from candidate import (
+    NoRedirect,
+    create_owned,
+    execute,
+    load,
+    upload,
+    verified_live,
+    write_once,
+)
 
 
 def main(args):
-    files = {p.name: p for p in (HERE / "requirements.txt", HERE / "index_python.py", HERE / "guest.sh", args.inputs / "source.bundle", args.inputs / "git.gz")}
+    files = {
+        p.name: p
+        for p in (
+            HERE / "requirements.txt",
+            HERE / "index_python.py",
+            HERE / "guest.sh",
+            args.inputs / "source.bundle",
+            args.inputs / "git.gz",
+        )
+    }
     # Debian bookworm-security git_2.39.5-0+deb12u2_amd64.deb, /usr/bin/git.
     with gzip.open(files["git.gz"]) as f:
-        if hashlib.sha256(f.read((6 << 20) + 1)).hexdigest() != "00c84136d8294294580daa32f25b3e83ddb8341e9b5b70722e4c9a973ba5f749":
+        if (
+            hashlib.sha256(f.read((6 << 20) + 1)).hexdigest()
+            != "00c84136d8294294580daa32f25b3e83ddb8341e9b5b70722e4c9a973ba5f749"
+        ):
             raise ValueError("Git binary digest mismatch")
     for line in (HERE / "requirements.txt").read_text().splitlines():
         spec, digest = line.split(" --hash=sha256:")
@@ -36,16 +57,38 @@ def main(args):
         raise ValueError("inputs exceed transfer allowance")
     manifest = json.loads((HERE.parent / "static_capture/manifest.json").read_text())
     manifest["labels"]["purpose"] = "source-index"
-    hashes = {name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in files.items()}
-    fingerprint = hashlib.sha256(json.dumps([args.commit, hashes, manifest], sort_keys=True).encode()).hexdigest()
+    hashes = {
+        name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in files.items()
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps([args.commit, hashes, manifest], sort_keys=True).encode()
+    ).hexdigest()
     if args.mode == "reserve":
         args.state.mkdir(mode=0o700)
-        attempt = subprocess.check_output([args.probe, "-mode", "reserve-index", "-ledger", str(args.ledger),
-                                           "-policy-digest", fingerprint], text=True).strip()
+        attempt = subprocess.check_output(
+            [
+                args.probe,
+                "-mode",
+                "reserve-index",
+                "-ledger",
+                str(args.ledger),
+                "-policy-digest",
+                fingerprint,
+            ],
+            text=True,
+        ).strip()
         if not re.fullmatch("[0-9a-f]{32}", attempt):
             raise ValueError("invalid reservation")
-        write_once(args.state / "reservation.json", {"attempt": attempt, "purpose": "source-index", "policy_digest": fingerprint,
-                                                    "max_usd": 0.50, "max_transfer_bytes": 16 << 20})
+        write_once(
+            args.state / "reservation.json",
+            {
+                "attempt": attempt,
+                "purpose": "source-index",
+                "policy_digest": fingerprint,
+                "max_usd": 0.50,
+                "max_transfer_bytes": 16 << 20,
+            },
+        )
         return
     record = json.loads((args.state / "reservation.json").read_text())
     if record["policy_digest"] != fingerprint or record["purpose"] != "source-index":
@@ -56,11 +99,20 @@ def main(args):
         live = verified_live(c, sid, "source-index")
         for name, path in files.items():
             upload(c, sid, name, path.read_bytes())
-        execute(c, sid, "cd /tmp/gittok-static && (sh guest.sh " + args.commit +
-                " > result.json 2> index.log; echo $? > exit-code) </dev/null >/dev/null 2>&1 &")
+        execute(
+            c,
+            sid,
+            "cd /tmp/gittok-static && (sh guest.sh "
+            + args.commit
+            + " > result.json 2> index.log; echo $? > exit-code) </dev/null >/dev/null 2>&1 &",
+        )
         until = time.monotonic() + 260
         while time.monotonic() < until:
-            status = execute(c, sid, "cd /tmp/gittok-static && if test -f exit-code; then cat exit-code; else echo running; fi")
+            status = execute(
+                c,
+                sid,
+                "cd /tmp/gittok-static && if test -f exit-code; then cat exit-code; else echo running; fi",
+            )
             if status != "running":
                 break
             time.sleep(2)
@@ -68,17 +120,41 @@ def main(args):
             detail = execute(c, sid, "tail -c 1600 /tmp/gittok-static/index.log")
             raise RuntimeError("indexer failed: " + detail)
         report = json.loads(execute(c, sid, "cat /tmp/gittok-static/result.json"))
-        if report["commit"] != args.commit or report["version"] != "0.19.2" or not 0 < report["bytes"] <= 2 << 20:
+        if (
+            report["commit"] != args.commit
+            or report["version"] != "0.19.2"
+            or not 0 < report["bytes"] <= 2 << 20
+        ):
             raise ValueError("unexpected index receipt")
-        q = urllib.parse.urlencode({"path": "/tmp/gittok-index-work/index.json", "api-version": "2026-09-01-preview"})
-        req = urllib.request.Request(c.base + f"sandboxes/{sid}/files?" + q, headers={"Authorization": "Bearer " + c.data_token})
+        q = urllib.parse.urlencode(
+            {
+                "path": "/tmp/gittok-index-work/index.json",
+                "api-version": "2026-09-01-preview",
+            }
+        )
+        req = urllib.request.Request(
+            c.base + f"sandboxes/{sid}/files?" + q,
+            headers={"Authorization": "Bearer " + c.data_token},
+        )
         with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as response:
             data = response.read((2 << 20) + 1)
-        if len(data) != report["bytes"] or hashlib.sha256(data).hexdigest() != report["sha256"]:
+        if (
+            len(data) != report["bytes"]
+            or hashlib.sha256(data).hexdigest() != report["sha256"]
+        ):
             raise ValueError("index transfer mismatch")
         with (args.state / "index.json").open("xb") as out:
             out.write(data)
-        write_once(args.state / "index-receipt.json", dict(report, attempt=c.attempt, sandbox=sid, created=live["createdAt"], hashes=hashes))
+        write_once(
+            args.state / "index-receipt.json",
+            dict(
+                report,
+                attempt=c.attempt,
+                sandbox=sid,
+                created=live["createdAt"],
+                hashes=hashes,
+            ),
+        )
         print(json.dumps(report), flush=True)
     finally:
         write_once(args.state / "release.json", {"id": sid, "attempt": c.attempt})
