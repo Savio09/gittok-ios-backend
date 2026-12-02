@@ -182,6 +182,29 @@ func (store *Experiment) readState(b *bolt.Bucket) (experimentState, error) {
 	return s, nil
 }
 
+// ReservationID reads an existing intent without granting permission to create.
+func (store *Experiment) ReservationID(principal, key, content string) (string, error) {
+	var id string
+	err := store.db.View(func(tx *bolt.Tx) error {
+		st, err := store.readState(tx.Bucket(bucketName))
+		if err != nil {
+			return err
+		}
+		id = st.Requests[requestDigest(principal, key)]
+		r, ok := st.Attempts[id]
+		if !ok || r.Content != content {
+			return ErrConflict
+		}
+		return nil
+	})
+	return id, err
+}
+
+func requestDigest(principal, key string) string {
+	request, _ := json.Marshal([2]string{principal, key})
+	return fmt.Sprintf("%x", sha256.Sum256(request))
+}
+
 // Reserve atomically associates the account/request key, stable operation ID
 // and permanent maximum charge. Only the caller receiving fresh=true may
 // send the initial create. After a lost response or restart, inspect that ID.
@@ -190,8 +213,7 @@ func (s *Experiment) Reserve(principal, key, content string, quote Exposure) (id
 	if principal == "" || len(principal) > 256 || key == "" || len(key) > 256 || !canonicalHex(content, 32) {
 		return "", false, ErrInvalidReview
 	}
-	request, _ := json.Marshal([2]string{principal, key})
-	requestID := fmt.Sprintf("%x", sha256.Sum256(request))
+	requestID := requestDigest(principal, key)
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		st, err := s.readState(b)

@@ -17,18 +17,20 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "check", "check, init-ledger, or run")
+	mode := flag.String("mode", "check", "check, init-ledger, run, reconcile-manual, or reserve-cleanup")
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
+	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
+	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
 	flag.Parse()
-	err := run(*mode, *dir)
+	err := run(*mode, *dir, *receipt, *policy)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, dir string) error {
-	if flag.NArg() != 0 || (mode != "check" && mode != "run" && mode != "init-ledger") {
+func run(mode, dir, receipt, policy string) error {
+	if flag.NArg() != 0 || (mode != "check" && mode != "run" && mode != "init-ledger" && mode != "reconcile-manual" && mode != "reserve-cleanup") {
 		return errors.New("invalid probe arguments")
 	}
 	if mode != "check" && dir == "" {
@@ -70,6 +72,12 @@ func run(mode, dir string) error {
 		return err
 	}
 	defer store.Close()
+	if mode == "reconcile-manual" {
+		return reconcileManual(ctx, a, store, receipt)
+	}
+	if mode == "reserve-cleanup" {
+		return reserveCleanup(ctx, a, store, policy)
+	}
 	clock := probeClock{now: time.Now, wait: func(ctx context.Context) error {
 		select {
 		case <-ctx.Done():

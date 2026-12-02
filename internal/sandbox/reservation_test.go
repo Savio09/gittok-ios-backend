@@ -182,3 +182,29 @@ func TestInconsistentOrMissingWitnessStopsAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationLookupCannotAdmitOrRebind(t *testing.T) {
+	s, err := InitExperiment(filepath.Join(t.TempDir(), "budget"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	content := strings.Repeat("a", 64)
+	if _, err := s.ReservationID("a", "first", content); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	id, fresh, err := s.Reserve("a", "first", content, Exposure{250000, 100})
+	if err != nil || !fresh {
+		t.Fatal(err)
+	}
+	got, err := s.ReservationID("a", "first", content)
+	if got != id || err != nil {
+		t.Fatal(got, err)
+	}
+	if _, err := s.ReservationID("b", "first", content); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := s.ReservationID("a", "first", strings.Repeat("b", 64)); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+}
