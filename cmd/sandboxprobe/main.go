@@ -1,0 +1,84 @@
+// Command sandboxprobe qualifies a 120-second Azure creation-triggered expiry.
+// It never runs repository code. With no flags it checks access and inventory.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/Savio09/gittok-ios-backend/internal/sandbox"
+)
+
+func main() {
+	mode := flag.String("mode", "check", "check, init-ledger, or run")
+	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
+	flag.Parse()
+	err := run(*mode, *dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(mode, dir string) error {
+	if flag.NArg() != 0 || (mode != "check" && mode != "run" && mode != "init-ledger") {
+		return errors.New("invalid probe arguments")
+	}
+	if mode != "check" && dir == "" {
+		return errors.New("an explicit experiment ledger is required")
+	}
+	if mode == "init-ledger" {
+		store, err := sandbox.InitExperiment(dir)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	// Request credentials only for this operator's selected student subscription
+	// and the official sandbox audience. Never forward them on redirects.
+	sub, err := exec.CommandContext(ctx, "az", "account", "show", "--subscription", "Azure for Students", "--query", "id", "-o", "tsv").Output()
+	if err != nil {
+		return errors.New("Azure for Students subscription lookup failed")
+	}
+	id := strings.TrimSpace(string(sub))
+	if !uuid.MatchString(id) {
+		return errors.New("invalid student subscription ID")
+	}
+	token, err := exec.CommandContext(ctx, "az", "account", "get-access-token", "--subscription", id, "--resource", "https://dynamicsessions.io", "--query", "accessToken", "-o", "tsv").Output()
+	if err != nil || strings.TrimSpace(string(token)) == "" {
+		return errors.New("Azure CLI could not authorize the sandbox API for the student subscription")
+	}
+	a := api{client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, group: "https://management.northcentralus.azuredevcompute.io/subscriptions/" + id + "/resourceGroups/rg-gittok-sav53/sandboxGroups/gittok-sav53", token: strings.TrimSpace(string(token))}
+	if mode == "check" {
+		if err := a.emptyInventory(ctx); err != nil {
+			return err
+		}
+		fmt.Println("Group read check passed. Sandbox, snapshot and volume inventories are empty.")
+		return nil
+	}
+	store, err := sandbox.OpenExperiment(dir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	clock := probeClock{now: time.Now, wait: func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sampleInterval):
+			return nil
+		}
+	}}
+	return runProbe(ctx, a, store, clock, func(format string, args ...any) {
+		fmt.Println(time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, args...))
+	})
+}
