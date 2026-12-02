@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 
 	"github.com/Savio09/gittok-ios-backend/internal/sandbox"
 )
@@ -109,6 +110,62 @@ func reconcileRejected(ctx context.Context, a api, ledger *sandbox.Experiment, f
 	id, err := ledger.ReservationID("sav53-operator", key, content)
 	if err != nil || r.Attempt != id {
 		return errors.New("unknown cancelled reservation")
+	}
+	if err := a.emptyInventory(ctx); err != nil {
+		return err
+	}
+	return ledger.ConfirmTeardown(id)
+}
+
+// Run artifacts originate in the operator's private state directory. The
+// observer and watchdog have separate receipts and independent Azure reads.
+func reconcileProcess(ctx context.Context, a api, ledger *sandbox.Experiment, dir string) error {
+	var booking struct {
+		Attempt string
+		Digest  string `json:"policy_digest"`
+	}
+	var result struct {
+		Pass        bool
+		Attempt, ID string
+		Exit        int     `json:"capture_exitcode"`
+		Active      float64 `json:"last_running_seconds"`
+		Absent      float64 `json:"first_not_found_seconds"`
+	}
+	var cleanup struct {
+		Attempt, ID string
+		Age         float64 `json:"age_absent_seconds"`
+	}
+	for _, record := range []struct {
+		name   string
+		target any
+	}{
+		{"reservation.json", &booking}, {"qualification.json", &result}, {"cleanup.json", &cleanup},
+	} {
+		data, err := os.ReadFile(filepath.Join(dir, record.name))
+		if err != nil {
+			return err
+		}
+		if len(data) > 16384 || json.Unmarshal(data, record.target) != nil {
+			return errors.New("invalid private receipt")
+		}
+	}
+	if !result.Pass || result.Exit != -9 || !uuid.MatchString(result.ID) || result.ID != cleanup.ID ||
+		result.Attempt != booking.Attempt || cleanup.Attempt != booking.Attempt || result.Active < 110 || result.Active >= 120 ||
+		result.Absent <= result.Active || result.Absent > 120 || cleanup.Age < 110 || cleanup.Age > 120 {
+		return errors.New("independent cleanup did not qualify")
+	}
+	key := "standalone-cleanup-v1"
+	content, err := cleanupFingerprint(a.group, key, booking.Digest)
+	if err != nil {
+		return err
+	}
+	id, err := ledger.ReservationID("sav53-operator", key, content)
+	if err != nil || id != booking.Attempt {
+		return errors.New("receipt does not match the reserved test")
+	}
+	status, _ := a.call(ctx, http.MethodGet, "sandboxes/"+result.ID, nil, nil)
+	if status != 404 && status != 410 {
+		return fmt.Errorf("sandbox absence not confirmed (HTTP %d)", status)
 	}
 	if err := a.emptyInventory(ctx); err != nil {
 		return err
