@@ -69,8 +69,8 @@ def upload(c,sid,name,data):
             raise ValueError("file transfer failed")
 
 
-def execute(c,sid,command):
-    status,body=c.data("POST","sandboxes/"+sid+"/executeShellCommand",{"command":command})
+def execute(c,sid,command,timeout=12):
+    status,body=c.data("POST","sandboxes/"+sid+"/executeShellCommand",{"command":command},timeout=timeout)
     if status!=200 or body.get("exitCode")!=0:
         raise RuntimeError(f"trusted command failed, HTTP {status}, exit {body.get('exitCode')}: {str(body.get('stderr',body.get('error',{})))[:450]}")
     return body["stdout"].strip()

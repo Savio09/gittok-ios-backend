@@ -24,12 +24,12 @@ def now():
     return dt.datetime.now(dt.timezone.utc)
 
 
-def request(token, method, url, data=None):
+def request(token, method, url, data=None, timeout=12):
     payload = None if data is None else json.dumps(data).encode()
     req = urllib.request.Request(url, data=payload, method=method,
                                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     try:
-        response = urllib.request.build_opener(NoRedirect).open(req, timeout=12)
+        response = urllib.request.build_opener(NoRedirect).open(req, timeout=timeout)
     except urllib.error.HTTPError as error:
         response = error
     with response:
@@ -72,8 +72,8 @@ class Azure:
             raise RuntimeError(f"{method} {path.rsplit('/', 1)[-1]} returned {status}: {info.get('code')} {str(info.get('message',''))[:400]}")
         return status, body
 
-    def data(self, method, path, body=None):
-        return request(self.data_token, method, self.base + path + "?api-version=" + DATA_VERSION, body)
+    def data(self, method, path, body=None, timeout=12):
+        return request(self.data_token, method, self.base + path + "?api-version=" + DATA_VERSION, body, timeout=timeout)
 
     def empty(self):
         for resource in ("sandboxes", "snapshots", "volumes"):
