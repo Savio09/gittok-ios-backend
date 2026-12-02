@@ -136,6 +136,41 @@ func openExperiment(dir string, init bool) (*Experiment, error) {
 }
 func (s *Experiment) Close() error { return errors.Join(s.db.Close(), s.witness.Close()) }
 
+// BudgetSummary counts each attempt once, including its full quote after teardown.
+type BudgetSummary struct {
+	LimitMicros           int64 `json:"limit_usd_micros"`
+	ReservedMicros        int64 `json:"reserved_usd_micros"`
+	ReservedTransferBytes int64 `json:"reserved_transfer_bytes"`
+	Attempts              int   `json:"attempts"`
+	Unresolved            int   `json:"unresolved_attempts"`
+}
+
+func (s *Experiment) Budget() (BudgetSummary, error) {
+	summary := BudgetSummary{LimitMicros: experimentMicros}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		state, err := s.readState(tx.Bucket(bucketName))
+		if err != nil {
+			return err
+		}
+		summary.Attempts = len(state.Attempts)
+		for _, attempt := range state.Attempts {
+			if !attempt.Quote.valid() {
+				return errHistory
+			}
+			summary.ReservedMicros += attempt.Quote.MaxMicros
+			summary.ReservedTransferBytes += attempt.Quote.TransferBytes
+			if !attempt.Removed {
+				summary.Unresolved++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return BudgetSummary{}, err
+	}
+	return summary, nil
+}
+
 // A checksum also covers the data pages containing the bounded state.
 func (store *Experiment) writeState(b *bolt.Bucket, s experimentState) error {
 	data, err := json.Marshal(s)

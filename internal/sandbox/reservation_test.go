@@ -51,6 +51,11 @@ func TestReservationSurvivesUncertainCreateAndTeardown(t *testing.T) {
 	if _, fresh, err := store.Reserve("owner", "second", content, Exposure{2_000_000, 1}); err != nil || !fresh {
 		t.Fatal("fresh explicit successor", fresh, err)
 	}
+	summary, err := store.Budget()
+	want := BudgetSummary{LimitMicros: 5_000_000, ReservedMicros: 5_000_000, ReservedTransferBytes: q.TransferBytes + 1, Attempts: 2, Unresolved: 1}
+	if err != nil || summary != want {
+		t.Fatalf("budget after replay, teardown and retry: got %+v, want %+v, error %v", summary, want, err)
+	}
 }
 
 func TestReserveCoalescesConcurrentRequests(t *testing.T) {

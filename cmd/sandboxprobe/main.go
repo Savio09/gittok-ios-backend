@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "check", "check, init-ledger, run, reconcile-manual, reserve-cleanup, reconcile-rejected, or reserve-process")
+	mode := flag.String("mode", "check", "check, init-ledger, budget, run, reserve-cleanup, reserve-process, reserve-candidate, reconcile-manual, reconcile-rejected, reconcile-process, reconcile-size-rejection, or reconcile-candidate")
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
 	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
 	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
@@ -34,7 +35,7 @@ func run(mode, dir, receipt, policy string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	switch mode {
-	case "check", "init-ledger", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate":
+	case "check", "init-ledger", "budget", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate":
 	default:
 		return errors.New("invalid probe mode")
 	}
@@ -47,6 +48,18 @@ func run(mode, dir, receipt, policy string) error {
 			return err
 		}
 		return store.Close()
+	}
+	if mode == "budget" {
+		store, err := sandbox.OpenExperiment(dir)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		summary, err := store.Budget()
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(summary)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
