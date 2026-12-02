@@ -60,7 +60,7 @@ def watch(state):
     c.empty()
     record = json.loads((state / "reservation.json").read_text())
     purpose = record.get("purpose", "independent-expiry")
-    if purpose not in ("independent-expiry", "static-web-capture"):
+    if purpose not in ("independent-expiry", "static-web-capture", "source-index"):
         raise ValueError("unsupported cleanup policy")
     armed = now()
     write_once(
@@ -73,11 +73,11 @@ def watch(state):
     # Schedule from Azure creation time. The five-second lead includes
     # ownership readback, delete latency and the observable NotFound response.
     target_time = created + dt.timedelta(
-        seconds=595 if purpose == "static-web-capture" else 115
+        seconds=115 if purpose == "independent-expiry" else 595
     )
     while now() < target_time:
         release = state / "release.json"
-        if purpose == "static-web-capture" and release.exists():
+        if purpose != "independent-expiry" and release.exists():
             stop = json.loads(release.read_text())
             if stop == {"attempt": c.attempt, "id": sid}:
                 break

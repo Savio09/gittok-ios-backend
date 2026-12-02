@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "check", "check, init-ledger, budget, run, reserve-cleanup, reserve-process, reserve-candidate, reconcile-manual, reconcile-rejected, reconcile-process, reconcile-size-rejection, or reconcile-candidate")
+	mode := flag.String("mode", "check", "check, init-ledger, budget, run, reserve-cleanup, reserve-process, reserve-candidate, reconcile-manual, reconcile-rejected, reconcile-process, reconcile-size-rejection, reconcile-candidate, reserve-index, or reconcile-index")
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
 	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
 	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
@@ -35,7 +35,7 @@ func run(mode, dir, receipt, policy string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	switch mode {
-	case "check", "init-ledger", "budget", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate":
+	case "check", "init-ledger", "budget", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate", "reserve-index", "reconcile-index":
 	default:
 		return errors.New("invalid probe mode")
 	}
@@ -107,6 +107,12 @@ func run(mode, dir, receipt, policy string) error {
 	}
 	if mode == "reconcile-size-rejection" {
 		return reconcileSizeRejection(ctx, a, store, receipt)
+	}
+	if mode == "reserve-index" {
+		return reserveCleanup(ctx, a, store, policy, "source-index-"+policy, 500000)
+	}
+	if mode == "reconcile-index" {
+		return reconcileIndex(ctx, a, store, receipt)
 	}
 	if mode == "reserve-candidate" {
 		return reserveCleanup(ctx, a, store, policy, "2048-runtime-"+policy, 1000000)

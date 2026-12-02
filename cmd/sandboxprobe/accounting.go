@@ -213,3 +213,45 @@ func reconcileSizeRejection(ctx context.Context, a api, ledger *sandbox.Experime
 	}
 	return ledger.ConfirmTeardown(id)
 }
+
+// Reconcile a paid source-index attempt even when indexing itself failed.
+// Only a matched delete receipt and fresh provider absence settle the ledger.
+func reconcileIndex(ctx context.Context, a api, ledger *sandbox.Experiment, dir string) error {
+	var booking struct {
+		Attempt, Purpose string
+		Digest           string `json:"policy_digest"`
+	}
+	var instance, cleanup struct {
+		Attempt, ID string
+		Age         float64 `json:"age_absent_seconds"`
+	}
+	for _, entry := range []struct {
+		name string
+		dst  any
+	}{{"reservation.json", &booking}, {"instance.json", &instance}, {"cleanup.json", &cleanup}} {
+		if err := readPrivateJSON(dir, entry.name, entry.dst); err != nil {
+			return err
+		}
+	}
+	if booking.Purpose != "source-index" || !uuid.MatchString(instance.ID) || cleanup.ID != instance.ID || instance.Attempt != booking.Attempt || cleanup.Attempt != booking.Attempt || cleanup.Age <= 0 {
+		return errors.New("invalid source-index teardown receipt")
+	}
+	key := "source-index-" + booking.Digest
+	content, err := cleanupFingerprint(a.group, key, booking.Digest)
+	if err != nil {
+		return err
+	}
+	id, err := ledger.ReservationID("sav53-operator", key, content)
+	if err != nil || id != booking.Attempt {
+		return errors.New("source-index reservation mismatch")
+	}
+	var missing struct{ Error struct{ Code string } }
+	status, _ := a.call(ctx, http.MethodGet, "sandboxes/"+instance.ID, nil, &missing)
+	if status != 404 && status != 410 {
+		return errors.New("source-index sandbox absence not confirmed")
+	}
+	if err := a.emptyInventory(ctx); err != nil {
+		return err
+	}
+	return ledger.ConfirmTeardown(id)
+}

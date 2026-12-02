@@ -140,12 +140,12 @@ def execute(c, sid, command, timeout=12):
     return body["stdout"].strip()
 
 
-def verified_live(c, sid):
+def verified_live(c, sid, purpose="static-web-capture"):
     status, live = c.data("GET", "sandboxes/" + sid)
     if (
         status != 200
         or live.get("id") != sid
-        or not owned(live, c.attempt, "static-web-capture")
+        or not owned(live, c.attempt, purpose)
     ):
         raise ValueError("unverified candidate instance")
     egress = live.get("egressPolicy") or {}
@@ -175,28 +175,25 @@ def verified_live(c, sid):
     return live
 
 
-def stage(args):
-    meta = checked_input(args.review, args.bundle)
-    c = load(args.state)
+def create_owned(c, state, manifest):
     c.empty()
-    armed = json.loads((args.state / "armed.json").read_text())
+    armed = json.loads((state / "armed.json").read_text())
     if (
         armed["attempt"] != c.attempt
         or not 0 <= (now() - timestamp(armed["utc"])).total_seconds() < 90
     ):
         raise ValueError("independent cleanup is not armed")
     os.kill(armed["pid"], 0)
-    manifest = json.loads((HERE / "manifest.json").read_text())
     manifest["labels"]["attempt"] = c.attempt
     write_once(
-        args.state / "create-claimed.json",
+        state / "create-claimed.json",
         {"attempt": c.attempt, "utc": now().isoformat()},
     )
     status, body = c.data("POST", "sandboxes", manifest)
     if status not in (200, 201, 202):
         error = body.get("error", {})
         write_once(
-            args.state / "provider-error.json",
+            state / "provider-error.json",
             {
                 "http_status": status,
                 "error_code": error.get("code"),
@@ -208,7 +205,15 @@ def stage(args):
             f"create rejected: HTTP {status} {error.get('code')} {error.get('message')}"
         )
     sid = str(uuid.UUID(body["id"]))
-    write_once(args.state / "instance.json", {"id": sid, "attempt": c.attempt})
+    write_once(state / "instance.json", {"id": sid, "attempt": c.attempt})
+    return sid
+
+
+def stage(args):
+    meta = checked_input(args.review, args.bundle)
+    c = load(args.state)
+    manifest = json.loads((HERE / "manifest.json").read_text())
+    sid = create_owned(c, args.state, manifest)
     try:
         live = verified_live(c, sid)
         print("Azure candidate is owned and restricted.", flush=True)
