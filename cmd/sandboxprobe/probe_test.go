@@ -32,6 +32,7 @@ func TestProbeQualification(t *testing.T) {
 		{"different policy", false, 1, 1},
 		{"early disappearance", false, 1, 0},
 		{"late disappearance", false, 1, 1},
+		{"running at the deadline", false, 1, 1},
 		{"stopped early", false, 1, 1},
 		{"unobservable deadline", false, 1, 1},
 		{"residual snapshot", false, 1, 0},
@@ -45,6 +46,16 @@ func TestProbeQualification(t *testing.T) {
 			start := time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC)
 			now := start
 			clock := probeClock{now: func() time.Time { return now }, wait: func(context.Context) error { now = now.Add(sampleInterval); return nil }}
+			expiresAt := lease
+			switch tc.name {
+			case "early disappearance":
+				expiresAt = time.Minute
+			case "running at the deadline":
+				expiresAt = lease + sampleInterval
+			case "late disappearance":
+				expiresAt = lease + time.Minute
+			}
+
 			var created, deleted int
 			var body map[string]any
 			mock := transport(func(req *http.Request) (*http.Response, error) {
@@ -84,7 +95,7 @@ func TestProbeQualification(t *testing.T) {
 						switch {
 						case tc.name == "transient read" && age == time.Minute, tc.name == "unobservable deadline" && age >= time.Minute:
 							status = 503
-						case tc.name == "early disappearance" && age >= time.Minute, age >= lease && tc.name != "late disappearance":
+						case age >= expiresAt:
 							status = 404
 						default:
 							body["id"] = "sandbox-abc"

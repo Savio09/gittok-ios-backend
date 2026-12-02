@@ -166,6 +166,7 @@ func runProbe(ctx context.Context, a api, ledger *sandbox.Experiment, clock prob
 	deadline := posted.Add(lease + observationTolerance + sampleInterval)
 	for !clock.now().After(deadline) {
 		var live instance
+		readStarted := clock.now()
 		status, getErr := a.call(ctx, http.MethodGet, path, nil, &live)
 		if status == http.StatusNotFound || status == http.StatusGone {
 			age := clock.now().Sub(createdAt)
@@ -212,8 +213,13 @@ func runProbe(ctx context.Context, a api, ledger *sandbox.Experiment, clock prob
 			}
 			switch live.State {
 			case "Running":
-				if elapsed >= lease-2*sampleInterval && elapsed < lease {
+				// Allow a later 404 to account for time between samples. A positive
+				// read started after the deadline is direct evidence of an overrun.
+				if !readStarted.Before(createdAt.Add(lease)) {
+					failure = fmt.Errorf("Azure still reported Running at age %s", elapsed.Round(time.Second))
+				} else if !nearExpiry && elapsed >= lease-2*sampleInterval && elapsed < lease {
 					nearExpiry = true
+					report("running near deadline age=%s", elapsed.Round(time.Second))
 				}
 			case "Creating":
 				if nearExpiry {
@@ -239,7 +245,7 @@ func runProbe(ctx context.Context, a api, ledger *sandbox.Experiment, clock prob
 		status, err := a.call(cleanup, http.MethodDelete, path, nil, nil)
 		report("emergency delete id=%s http=%d", created.ID, status)
 		if err != nil {
-			return fmt.Errorf("automatic expiry unverified, emergency cleanup: %w", err)
+			return errors.Join(failure, fmt.Errorf("automatic expiry unverified, emergency cleanup: %w", err))
 		}
 	}
 	return errors.Join(errors.New("automatic expiry unverified; reservation retained, check the exact instance and inventory"), failure)
