@@ -52,23 +52,66 @@ func reconcileManual(ctx context.Context, a api, ledger *sandbox.Experiment, fil
 	return ledger.ConfirmTeardown(attempt)
 }
 
-func reserveCleanup(ctx context.Context, a api, ledger *sandbox.Experiment, digest string) error {
+func cleanupFingerprint(group, key, digest string) (string, error) {
 	d, err := hex.DecodeString(digest)
 	if err != nil || len(d) != sha256.Size {
-		return errors.New("invalid cleanup policy digest")
+		return "", errors.New("invalid cleanup policy digest")
+	}
+	sum := sha256.Sum256(append([]byte(group+"\n"+key+"\n"+digest+"\n"), probeBody...))
+	return fmt.Sprintf("%x", sum), nil
+}
+
+func reserveCleanup(ctx context.Context, a api, ledger *sandbox.Experiment, digest, key string, amount int64) error {
+	content, err := cleanupFingerprint(a.group, key, digest)
+	if err != nil {
+		return err
 	}
 	if err := a.emptyInventory(ctx); err != nil {
 		return err
 	}
-	content := sha256.Sum256(append([]byte(a.group+"\nindependent-cleanup-v1\n"+digest+"\n"), probeBody...))
-	// This covers one bounded workflow, its retained history, retries and one XS sandbox.
-	id, fresh, err := ledger.Reserve("sav53-operator", "independent-cleanup-v1", fmt.Sprintf("%x", content), sandbox.Exposure{MaxMicros: 500000, TransferBytes: 16 << 20})
+	id, fresh, err := ledger.Reserve("sav53-operator", key, content, sandbox.Exposure{MaxMicros: amount, TransferBytes: 16 << 20})
 	if err != nil {
 		return err
 	}
 	if !fresh {
-		return errors.New("independent cleanup already reserved; recover the existing run")
+		return errors.New("attempt already reserved; recover the existing run")
 	}
 	fmt.Println(id)
 	return nil
+}
+
+// The operator records an explicitly rejected launch while the prearmed
+// qualification process has never been allowed to start. Such a cancellation
+// still retains the full reservation; it cannot be used for an ambiguous POST.
+func reconcileRejected(ctx context.Context, a api, ledger *sandbox.Experiment, file, digest string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var r struct {
+		Attempt                          string
+		Workflow, Definition, Assignment int
+		CreationCommandExecuted          *bool `json:"creation_command_executed"`
+		Empty                            bool  `json:"empty_group"`
+	}
+	if err := json.NewDecoder(io.LimitReader(f, 8192)).Decode(&r); err != nil {
+		return err
+	}
+	if r.CreationCommandExecuted == nil || *r.CreationCommandExecuted || !r.Empty || r.Workflow != 404 || r.Assignment != 404 || r.Definition != 404 {
+		return errors.New("deployment cancellation unverified")
+	}
+	key := "independent-cleanup-v1"
+	content, err := cleanupFingerprint(a.group, key, digest)
+	if err != nil {
+		return err
+	}
+	id, err := ledger.ReservationID("sav53-operator", key, content)
+	if err != nil || r.Attempt != id {
+		return errors.New("unknown cancelled reservation")
+	}
+	if err := a.emptyInventory(ctx); err != nil {
+		return err
+	}
+	return ledger.ConfirmTeardown(id)
 }

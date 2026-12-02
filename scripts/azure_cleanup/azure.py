@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
@@ -46,7 +47,7 @@ class Azure:
     def __init__(self, attempt):
         self.sub = str(uuid.UUID(az("account", "show", "--subscription", "Azure for Students", "--query", "id", "-o", "tsv")))
         self.attempt = attempt
-        self.arm_token = self.token("https://management.azure.com/")
+        self.arm_token = None
         self.data_token = self.token("https://dynamicsessions.io")
         self.rg = f"/subscriptions/{self.sub}/resourceGroups/{RESOURCE_GROUP}"
         self.group = self.rg + "/providers/Microsoft.App/sandboxGroups/" + GROUP
@@ -62,6 +63,8 @@ class Azure:
                   "--query", "accessToken", "-o", "tsv")
 
     def arm(self, method, path, data=None, accept=(200, 201, 202, 204)):
+        if self.arm_token is None:
+            self.arm_token = self.token("https://management.azure.com/")
         version = "2022-04-01" if "/Microsoft.Authorization/" in path else "2016-06-01"
         status, body = request(self.arm_token, method, "https://management.azure.com" + path + "?api-version=" + version, data)
         if status not in accept:
@@ -80,11 +83,12 @@ class Azure:
 
 
 def write_once(path, value):
-    with path.open("x", encoding="utf8") as out:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf8") as out:
         json.dump(value, out, indent=2)
         out.write("\n")
         out.flush()
         os.fsync(out.fileno())
+        os.link(out.name, path)
     fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(fd)

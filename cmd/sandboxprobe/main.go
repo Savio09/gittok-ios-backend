@@ -17,7 +17,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "check", "check, init-ledger, run, reconcile-manual, or reserve-cleanup")
+	mode := flag.String("mode", "check", "check, init-ledger, run, reconcile-manual, reserve-cleanup, reconcile-rejected, or reserve-process")
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
 	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
 	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
@@ -30,8 +30,13 @@ func main() {
 }
 
 func run(mode, dir, receipt, policy string) error {
-	if flag.NArg() != 0 || (mode != "check" && mode != "run" && mode != "init-ledger" && mode != "reconcile-manual" && mode != "reserve-cleanup") {
-		return errors.New("invalid probe arguments")
+	if flag.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	switch mode {
+	case "check", "init-ledger", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process":
+	default:
+		return errors.New("invalid probe mode")
 	}
 	if mode != "check" && dir == "" {
 		return errors.New("an explicit experiment ledger is required")
@@ -76,7 +81,13 @@ func run(mode, dir, receipt, policy string) error {
 		return reconcileManual(ctx, a, store, receipt)
 	}
 	if mode == "reserve-cleanup" {
-		return reserveCleanup(ctx, a, store, policy)
+		return reserveCleanup(ctx, a, store, policy, "independent-cleanup-v1", 500000)
+	}
+	if mode == "reconcile-rejected" {
+		return reconcileRejected(ctx, a, store, receipt, policy)
+	}
+	if mode == "reserve-process" {
+		return reserveCleanup(ctx, a, store, policy, "standalone-cleanup-v1", 250000)
 	}
 	clock := probeClock{now: time.Now, wait: func(ctx context.Context) error {
 		select {
