@@ -1,4 +1,5 @@
 """Provision and remove only the one-shot cleanup worker and its two scoped grants."""
+
 import argparse
 import json
 import re
@@ -10,10 +11,22 @@ from workflow import DELETE, READ, workflow
 
 
 def provision(client):
-    role = {"properties": {"roleName": "GitTok sandbox cleanup " + client.attempt,
-             "description": "Read and delete sandbox instances for the GitTok cleanup experiment.",
-             "type": "CustomRole", "assignableScopes": [client.rg],
-             "permissions": [{"actions": [], "notActions": [], "dataActions": [READ, DELETE], "notDataActions": []}]}}
+    role = {
+        "properties": {
+            "roleName": "GitTok sandbox cleanup " + client.attempt,
+            "description": "Read and delete sandbox instances for the GitTok cleanup experiment.",
+            "type": "CustomRole",
+            "assignableScopes": [client.rg],
+            "permissions": [
+                {
+                    "actions": [],
+                    "notActions": [],
+                    "dataActions": [READ, DELETE],
+                    "notDataActions": [],
+                }
+            ],
+        }
+    }
     status, old = client.arm("GET", client.flow, accept=(200, 404))
     if status == 200 and old.get("tags", {}).get("attempt") != client.attempt:
         raise RuntimeError("workflow ownership mismatch")
@@ -24,12 +37,24 @@ def provision(client):
         principal = current["identity"]["principalId"]
     _, definition = client.arm("PUT", client.role, role)
     perms = definition["properties"]["permissions"]
-    if len(perms) != 1 or set(perms[0]["dataActions"]) != {READ, DELETE} or perms[0].get("actions"):
+    if (
+        len(perms) != 1
+        or set(perms[0]["dataActions"]) != {READ, DELETE}
+        or perms[0].get("actions")
+    ):
         raise RuntimeError("deployed permissions mismatch")
-    assignment = {"properties": {"roleDefinitionId": definition["id"], "principalId": principal,
-                                  "principalType": "ServicePrincipal"}}
+    assignment = {
+        "properties": {
+            "roleDefinitionId": definition["id"],
+            "principalId": principal,
+            "principalType": "ServicePrincipal",
+        }
+    }
     client.arm("PUT", client.assignment, assignment)
-    print("Consumption workflow and group-scoped sandbox read/delete assignment ready.", flush=True)
+    print(
+        "Consumption workflow and group-scoped sandbox read/delete assignment ready.",
+        flush=True,
+    )
 
 
 def remove(client):
@@ -39,7 +64,10 @@ def remove(client):
     status, a = client.arm("GET", client.assignment, accept=(200, 404))
     if status == 200:
         props = a["properties"]
-        if props["roleDefinitionId"].lower() != client.role.lower() or props["scope"].lower() != client.group.lower():
+        if (
+            props["roleDefinitionId"].lower() != client.role.lower()
+            or props["scope"].lower() != client.group.lower()
+        ):
             raise RuntimeError("unexpected role assignment")
         client.arm("DELETE", client.assignment)
     status, r = client.arm("GET", client.role, accept=(200, 404))

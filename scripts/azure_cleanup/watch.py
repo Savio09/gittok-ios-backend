@@ -1,11 +1,12 @@
 """One-shot independent cleanup. Starts before the capture service and takes no IDs from it."""
+
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import sys
 import time
 import uuid
+from pathlib import Path
 
 from azure import now, write_once
 from infra import load
@@ -16,16 +17,23 @@ def timestamp(value):
 
 
 def labels(attempt, purpose="independent-expiry"):
-    return {"attempt": attempt, "purpose": purpose, "project": "gittok", "experiment": "sav53"}
+    return {
+        "attempt": attempt,
+        "purpose": purpose,
+        "project": "gittok",
+        "experiment": "sav53",
+    }
 
 
 def owned(instance, attempt, purpose="independent-expiry"):
     source = instance.get("labels") or {}
-    return all(source.get(k) == v for k, v in labels(attempt,purpose).items())
+    return all(source.get(k) == v for k, v in labels(attempt, purpose).items())
 
 
 def absent(status, body):
-    return status in (404, 410) and body.get("error", {}).get("code") == "SandboxNotFound"
+    return (
+        status in (404, 410) and body.get("error", {}).get("code") == "SandboxNotFound"
+    )
 
 
 def find_target(client, oldest, purpose="independent-expiry"):
@@ -50,25 +58,30 @@ def find_target(client, oldest, purpose="independent-expiry"):
 def watch(state):
     c = load(state)
     c.empty()
-    record = json.loads((state/"reservation.json").read_text())
+    record = json.loads((state / "reservation.json").read_text())
     purpose = record.get("purpose", "independent-expiry")
     if purpose not in ("independent-expiry", "static-web-capture"):
         raise ValueError("unsupported cleanup policy")
     armed = now()
-    write_once(state / "armed.json", {"attempt": c.attempt, "utc": armed.isoformat(), "pid": os.getpid()})
+    write_once(
+        state / "armed.json",
+        {"attempt": c.attempt, "utc": armed.isoformat(), "pid": os.getpid()},
+    )
     print("Independent cleanup is armed.", flush=True)
     sid, created = find_target(c, armed, purpose)
     path = "sandboxes/" + sid
     # Schedule from Azure creation time. The five-second lead includes
     # ownership readback, delete latency and the observable NotFound response.
-    target_time = created + dt.timedelta(seconds=595 if purpose == "static-web-capture" else 115)
+    target_time = created + dt.timedelta(
+        seconds=595 if purpose == "static-web-capture" else 115
+    )
     while now() < target_time:
-        release = state/"release.json"
+        release = state / "release.json"
         if purpose == "static-web-capture" and release.exists():
             stop = json.loads(release.read_text())
-            if stop == {"attempt":c.attempt,"id":sid}:
+            if stop == {"attempt": c.attempt, "id": sid}:
                 break
-        time.sleep(min(0.25, max(0,(target_time-now()).total_seconds())))
+        time.sleep(min(0.25, max(0, (target_time - now()).total_seconds())))
     delete_at = None
     first_absence = None
     until = time.monotonic() + 35
@@ -79,7 +92,11 @@ def watch(state):
                 first_absence = now()
                 break
             if status == 200:
-                if not owned(live, c.attempt,purpose) or live["id"] != sid or timestamp(live["createdAt"]) != created:
+                if (
+                    not owned(live, c.attempt, purpose)
+                    or live["id"] != sid
+                    or timestamp(live["createdAt"]) != created
+                ):
                     raise ValueError("ownership changed")
                 if delete_at is None:
                     status, _ = c.data("DELETE", path)
@@ -93,9 +110,16 @@ def watch(state):
     if first_absence is None:
         raise RuntimeError("independent deletion unconfirmed")
     c.empty()
-    result = {"attempt": c.attempt, "id": sid, "created": created.isoformat(), "deleted": delete_at.isoformat(),
-              "absent": first_absence.isoformat(), "age_absent_seconds": (first_absence-created).total_seconds(),
-              "remaining": {"sandboxes": 0, "snapshots": 0, "volumes": 0}, "pid": os.getpid()}
+    result = {
+        "attempt": c.attempt,
+        "id": sid,
+        "created": created.isoformat(),
+        "deleted": delete_at.isoformat(),
+        "absent": first_absence.isoformat(),
+        "age_absent_seconds": (first_absence - created).total_seconds(),
+        "remaining": {"sandboxes": 0, "snapshots": 0, "volumes": 0},
+        "pid": os.getpid(),
+    }
     write_once(state / "cleanup.json", result)
     print(json.dumps(result), flush=True)
 
