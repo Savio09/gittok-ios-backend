@@ -69,7 +69,7 @@ def visit(node, owner, lines, path, root, script, blocks, calls):
             # AST columns are UTF-8 byte offsets. Jedi positions count text characters.
             column = len(lines[fn.end_lineno - 1].encode()[:fn.end_col_offset].decode()) - 1
             targets = script.goto(fn.end_lineno, column, follow_imports=True)
-            if len(targets) == 1 and targets[0].module_path and targets[0].line:
+            if len(targets) == 1 and targets[0].type in ("class", "function") and targets[0].module_path and targets[0].line:
                 try:
                     target_path = targets[0].module_path.relative_to(root)
                 except ValueError:

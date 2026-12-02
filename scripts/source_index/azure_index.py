@@ -1,5 +1,6 @@
 """Operator entry point for one watched Azure indexing lease and its verified export."""
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -17,7 +18,11 @@ from candidate import NoRedirect, create_owned, execute, load, upload, verified_
 
 
 def main(args):
-    files = {p.name: p for p in (HERE / "requirements.txt", HERE / "index_python.py", HERE / "guest.sh", args.inputs / "source.bundle")}
+    files = {p.name: p for p in (HERE / "requirements.txt", HERE / "index_python.py", HERE / "guest.sh", args.inputs / "source.bundle", args.inputs / "git.gz")}
+    # Debian bookworm-security git_2.39.5-0+deb12u2_amd64.deb, /usr/bin/git.
+    with gzip.open(files["git.gz"]) as f:
+        if hashlib.sha256(f.read((6 << 20) + 1)).hexdigest() != "00c84136d8294294580daa32f25b3e83ddb8341e9b5b70722e4c9a973ba5f749":
+            raise ValueError("Git binary digest mismatch")
     for line in (HERE / "requirements.txt").read_text().splitlines():
         spec, digest = line.split(" --hash=sha256:")
         name = spec.replace("==", "-") + "-py2.py3-none-any.whl"
@@ -27,7 +32,7 @@ def main(args):
         files[name] = wheel
     if not re.fullmatch("[0-9a-f]{40}", args.commit):
         raise ValueError("expected a full Git revision")
-    if sum(p.stat().st_size for p in files.values()) > 4 << 20:
+    if sum(p.stat().st_size for p in files.values()) > 5 << 20:
         raise ValueError("inputs exceed transfer allowance")
     manifest = json.loads((HERE.parent / "static_capture/manifest.json").read_text())
     manifest["labels"]["purpose"] = "source-index"

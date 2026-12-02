@@ -3,14 +3,18 @@ set -eu
 cd /tmp/gittok-static
 # The wheels are verified offline. The project itself is never installed.
 python3 -I -m pip --isolated install --disable-pip-version-check --no-index --no-deps --require-hashes --target /opt/gittok-index --find-links . -r requirements.txt >&2
+mkdir -p /opt/gittok-git
+gzip -dc git.gz > /opt/gittok-git/git
+chmod 755 /opt/gittok-git/git
+/opt/gittok-git/git --version >&2
 mkdir -p /tmp/gittok-index-work
 chown 65534:65534 /tmp/gittok-index-work
 chmod 755 /tmp/gittok-static
 chmod 644 source.bundle index_python.py
 # A read-only installation and a network namespace without external interfaces separate the analyzer from the host.
-exec timeout 240 unshare --net --pid --fork --kill-child --mount-proc setpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME=/tmp/gittok-index-work PATH=/usr/bin:/bin LANG=C.UTF-8 /bin/sh -eu -c '
+exec timeout 240 unshare --net --pid --fork --kill-child --mount-proc setpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME=/tmp/gittok-index-work PATH=/opt/gittok-git:/usr/bin:/bin GIT_EXEC_PATH=/opt/gittok-git LANG=C.UTF-8 /bin/sh -eu -c '
     cd "$HOME"
-    git -c core.hooksPath=/dev/null clone --quiet --no-checkout /tmp/gittok-static/source.bundle checkout
+    git -c core.hooksPath=/dev/null clone --template= --quiet --no-checkout /tmp/gittok-static/source.bundle checkout
     cd checkout
     git -c core.hooksPath=/dev/null checkout --quiet --detach "$1"
     cd "$HOME"
