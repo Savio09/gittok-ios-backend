@@ -198,7 +198,11 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 		}
 	}
 	if previewSvc.RecordingsEnabled() {
-		handle("GET /v1/repos/{owner}/{name}/recordings/{id}", previewSvc.RecordingHandler())
+		media := previewSvc.RecordingHandler()
+		if !previewSvc.LocalRecordingReview() {
+			media = verifier.Require(media)
+		}
+		handle("GET /v1/repos/{owner}/{name}/recordings/{id}", media)
 	}
 	if previewSvc.IndexEnabled() {
 		handle("POST /v1/repos/{owner}/{name}/source-index", previewSvc.IndexHandler())
@@ -267,14 +271,15 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
 	dirCapture, reviewer := os.Getenv("RUNTIME_CAPTURE_DIR"), os.Getenv("RUNTIME_REVIEW_PUBLIC_KEY")
 	if dirCapture != "" || reviewer != "" {
-		if dirCapture == "" || reviewer == "" || !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() {
-			return configuredPreview{}, errors.New("local runtime playback requires a loopback bind, capture directory and review public key")
+		localReview := os.Getenv("RUNTIME_LOCAL_REVIEW") == "true"
+		if dirCapture == "" || reviewer == "" || (localReview && !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback()) {
+			return configuredPreview{}, errors.New("runtime playback requires a capture directory and review key; local review requires a loopback bind")
 		}
 		captures, err := recording.Open(dirCapture, reviewer)
 		if err != nil {
 			return configuredPreview{}, fmt.Errorf("runtime capture store: %w", err)
 		}
-		svc.UseRecordings(captures)
+		svc.UseRecordings(captures, localReview)
 	}
 	if socket := os.Getenv("SOURCE_INDEX_SOCKET"); socket != "" {
 		if !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() || os.Getenv("SOURCE_TRACE_DIR") == "" {
