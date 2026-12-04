@@ -7,6 +7,7 @@ if [[ -n "$(gofmt -l cmd internal)" ]]; then
   gofmt -l cmd internal >&2
   exit 1
 fi
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/source_index -p 'test_*.py'
 go mod verify
 go vet ./...
 go test -race ./...

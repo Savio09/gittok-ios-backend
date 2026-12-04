@@ -47,26 +47,27 @@ def automatic_review(index, metadata):
     steps = []
     for edge in edges:
         node = nodes[edge["from"]]
-        target = nodes[edge["to"]]["name"]
+        target = nodes[edge["to"]]
         line = edge["line"]
         steps.append(
             {
                 "path": node["path"],
                 "symbol": node["name"],
                 "definition": node["start"],
-                "title": f"Follow {node['name']} into {target}",
-                "explanation": f"{node['name']} calls {target} on line {line}.",
+                "title": node["name"],
+                "explanation": f"Line {line} calls {target['name']} in {target['path']}.",
                 "lines": [max(node["start"], line - 2), min(node["end"], line + 2)],
             }
         )
     last = nodes[edges[-1]["to"]]
+    preceding = nodes[edges[-1]["from"]]
     steps.append(
         {
             "path": last["path"],
             "symbol": last["name"],
             "definition": last["start"],
-            "title": f"Read {last['name']}",
-            "explanation": "This is the definition reached by the preceding call.",
+            "title": last["name"],
+            "explanation": f"The call from {preceding['name']} resolves to this definition on line {last['start']}.",
             "lines": [last["start"], min(last["end"], last["start"] + 7)],
         }
     )
@@ -74,7 +75,7 @@ def automatic_review(index, metadata):
         "repo_id": metadata["id"],
         "slug": metadata["full_name"],
         "commit": index["commit"],
-        "title": f"Follow {nodes[caller]['name']} across files",
+        "title": f"From {Path(nodes[caller]['path']).name} to {last['name']}",
         "steps": steps,
     }
 
