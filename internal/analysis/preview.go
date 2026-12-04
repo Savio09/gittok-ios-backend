@@ -88,6 +88,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
 	store := func(p apimodel.RepoPreview) {
+		p.Recording = nil
 		p.SourceTrace = nil
 		p.IndexRevision = ""
 		s.cache.putWithSource(key, commit, captured, p, source)
@@ -117,7 +118,7 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		return apimodel.RepoPreview{}, err
 	}
 	if a.Inspection.Revision.Resolved {
-		s.attachTrace(&p, a.Inspection.Revision.Ref)
+		s.attachEvidence(&p, a.Inspection.Revision.Ref)
 	}
 	return p, nil
 }
@@ -135,7 +136,7 @@ func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 s
 func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
 	p, commit, ok := s.cache.getWithRevision(key)
 	if ok {
-		s.attachTrace(&p, commit)
+		s.attachEvidence(&p, commit)
 	}
 	return p, ok
 }

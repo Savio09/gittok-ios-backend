@@ -24,6 +24,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/config"
 	"github.com/Savio09/gittok-ios-backend/internal/feed"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+	"github.com/Savio09/gittok-ios-backend/internal/recording"
 	"github.com/Savio09/gittok-ios-backend/internal/telemetry"
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
@@ -196,6 +197,9 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 			handle("GET /v1/repos/search", searchSvc.SearchHandler())
 		}
 	}
+	if previewSvc.RecordingsEnabled() {
+		handle("GET /v1/repos/{owner}/{name}/recordings/{id}", previewSvc.RecordingHandler())
+	}
 	if previewSvc.IndexEnabled() {
 		handle("POST /v1/repos/{owner}/{name}/source-index", previewSvc.IndexHandler())
 		handle("GET /v1/repos/{owner}/{name}/source-index", previewSvc.IndexHandler())
@@ -261,6 +265,17 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	}
 	svc.UseCache(cache)
 	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
+	dirCapture, reviewer := os.Getenv("RUNTIME_CAPTURE_DIR"), os.Getenv("RUNTIME_REVIEW_PUBLIC_KEY")
+	if dirCapture != "" || reviewer != "" {
+		if dirCapture == "" || reviewer == "" || !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() {
+			return configuredPreview{}, errors.New("local runtime playback requires a loopback bind, capture directory and review public key")
+		}
+		captures, err := recording.Open(dirCapture, reviewer)
+		if err != nil {
+			return configuredPreview{}, fmt.Errorf("runtime capture store: %w", err)
+		}
+		svc.UseRecordings(captures)
+	}
 	if socket := os.Getenv("SOURCE_INDEX_SOCKET"); socket != "" {
 		if !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() || os.Getenv("SOURCE_TRACE_DIR") == "" {
 			return configuredPreview{}, errors.New("source indexing requires a loopback bind and source trace directory")

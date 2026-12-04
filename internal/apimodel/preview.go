@@ -184,6 +184,7 @@ type SourceContext struct {
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
+	Recording     *Recording     `json:"recording,omitempty"`
 	IndexRevision string         `json:"index_revision,omitempty"`
 	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
 	SourceContext *SourceContext `json:"source_context,omitempty"`

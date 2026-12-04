@@ -12,6 +12,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/crawler"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
+	"github.com/Savio09/gittok-ios-backend/internal/recording"
 )
 
 // GitHub is the acquisition interface; selection and interpretation stay local.
@@ -81,6 +82,7 @@ type Result struct {
 
 // Service has no mutable request state and may be shared by HTTP handlers.
 type Service struct {
+	recordings  *recording.Store
 	traceDir    string
 	indexSocket string
 	github      GitHub
