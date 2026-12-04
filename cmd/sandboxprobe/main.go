@@ -22,15 +22,16 @@ func main() {
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
 	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
 	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
+	ceiling := flag.Int64("index-ceiling-micros", 0, "optional cumulative ceiling for source-index reservations")
 	flag.Parse()
-	err := run(*mode, *dir, *receipt, *policy)
+	err := run(*mode, *dir, *receipt, *policy, *ceiling)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(mode, dir, receipt, policy string) error {
+func run(mode, dir, receipt, policy string, ceiling int64) error {
 	if flag.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
@@ -109,6 +110,16 @@ func run(mode, dir, receipt, policy string) error {
 		return reconcileSizeRejection(ctx, a, store, receipt)
 	}
 	if mode == "reserve-index" {
+		// OpenExperiment holds the exclusive database lock through the reservation.
+		if ceiling != 0 {
+			budget, err := store.Budget()
+			if err != nil {
+				return err
+			}
+			if ceiling <= 0 || ceiling >= budget.LimitMicros || budget.ReservedMicros+500000 > ceiling {
+				return errors.New("source-index experiment ceiling reached")
+			}
+		}
 		return reserveCleanup(ctx, a, store, policy, "source-index-"+policy, 500000)
 	}
 	if mode == "reconcile-index" {

@@ -72,6 +72,7 @@ def main(args):
                 "reserve-index",
                 "-ledger",
                 str(args.ledger),
+                "-index-ceiling-micros", str(args.ceiling),
                 "-policy-digest",
                 fingerprint,
             ],
@@ -168,5 +169,6 @@ if __name__ == "__main__":
     parser.add_argument("state", type=Path)
     parser.add_argument("commit")
     parser.add_argument("--probe")
+    parser.add_argument("--ceiling", type=int, default=0)
     parser.add_argument("--ledger", type=Path)
     main(parser.parse_args())

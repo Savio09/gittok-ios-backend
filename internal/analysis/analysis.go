@@ -81,13 +81,14 @@ type Result struct {
 
 // Service has no mutable request state and may be shared by HTTP handlers.
 type Service struct {
-	traceDir   string
-	github     GitHub
-	timeout    time.Duration
-	limits     Limits
-	publicOnly bool
-	cache      *PreviewCache // public services only
-	flights    *group        // coalescing and admission, when enabled
+	traceDir    string
+	indexSocket string
+	github      GitHub
+	timeout     time.Duration
+	limits      Limits
+	publicOnly  bool
+	cache       *PreviewCache // public services only
+	flights     *group        // coalescing and admission, when enabled
 
 	cacheDiagnostics *slog.Logger // startup configuration only
 

@@ -20,6 +20,10 @@ func (s *Service) UseSourceTraces(dir string) { s.traceDir = dir }
 // Trace files do not enter the preview cache or the paid generation pipeline.
 func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
 	p.SourceTrace = nil
+	p.IndexRevision = ""
+	if s.indexSocket != "" && s.publicOnly && p.GitHubID > 0 && p.Language == "Python" && githubclient.ValidCommitID(commit) {
+		p.IndexRevision = commit
+	}
 	if s.traceDir == "" || p.GitHubID <= 0 || !githubclient.ValidCommitID(commit) {
 		return
 	}
@@ -41,5 +45,6 @@ func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
 			return
 		}
 	}
+	p.IndexRevision = ""
 	p.SourceTrace = &trace
 }

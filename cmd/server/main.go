@@ -196,6 +196,10 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 			handle("GET /v1/repos/search", searchSvc.SearchHandler())
 		}
 	}
+	if previewSvc.IndexEnabled() {
+		handle("POST /v1/repos/{owner}/{name}/source-index", previewSvc.IndexHandler())
+		handle("GET /v1/repos/{owner}/{name}/source-index", previewSvc.IndexHandler())
+	}
 	handle("GET /v1/repos/{id}/preview", previewSvc.Handler())
 	handle("GET /v1/repos/{owner}/{name}/preview", previewSvc.Handler())
 	stories := (*walkthrough.Service)(nil).Handler()
@@ -257,6 +261,12 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	}
 	svc.UseCache(cache)
 	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
+	if socket := os.Getenv("SOURCE_INDEX_SOCKET"); socket != "" {
+		if !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() || os.Getenv("SOURCE_TRACE_DIR") == "" {
+			return configuredPreview{}, errors.New("source indexing requires a loopback bind and source trace directory")
+		}
+		svc.UseIndexSocket(socket)
+	}
 	policy, err := analysis.SourceSnapshotPolicySHA256(analysisLimits)
 	if err != nil {
 		return configuredPreview{}, err

@@ -89,6 +89,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	}
 	store := func(p apimodel.RepoPreview) {
 		p.SourceTrace = nil
+		p.IndexRevision = ""
 		s.cache.putWithSource(key, commit, captured, p, source)
 	}
 	if s.flights != nil {
