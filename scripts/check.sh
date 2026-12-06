@@ -8,6 +8,8 @@ if [[ -n "$(gofmt -l cmd internal)" ]]; then
   exit 1
 fi
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/source_index -p 'test_*.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/static_capture -p 'test_*.py'
+(cd scripts/azure_cleanup && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_watch test_workflow)
 go mod verify
 go vet ./...
 go test -race ./...
