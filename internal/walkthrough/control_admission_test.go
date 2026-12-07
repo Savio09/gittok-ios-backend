@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -369,6 +370,12 @@ func TestControlAdmissionExpiryDuringCommitRegistersOnlyRetiringOwner(t *testing
 }
 
 func TestControlAdmissionAttachesAtArtifactAndExecutionTableCapacity(t *testing.T) {
+	// Disk writes and race instrumentation can take longer than a probe on a
+	// busy runner. Advance time only when the admission goroutines are waiting.
+	synctest.Test(t, checkAdmissionAtCapacity)
+}
+
+func checkAdmissionAtCapacity(t *testing.T) {
 	o, _ := offlineAdmissionCustom(t, nil, func(s *controlSnapshot) {
 		e := controlExecutionFixture()
 		e.State = executionInterrupted
@@ -385,16 +392,11 @@ func TestControlAdmissionAttachesAtArtifactAndExecutionTableCapacity(t *testing.
 		}
 	}, nil)
 	r := o.runtime
-	// This saturated snapshot requires whole-table durable shutdown writes.
-	// Run after deferred extra-lease releases and before the generic 2s cleanup;
-	// race instrumentation exceeds that small-fixture bound even at baseline.
+	// Close after the extra leases have been released and verify full drainage.
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		started := time.Now()
-		err := o.Close(ctx)
-		t.Logf("capacity fixture physical close: %s", time.Since(started))
-		if err != nil {
+		if err := o.Close(ctx); err != nil {
 			t.Fatalf("capacity fixture close: %v", err)
 		}
 		if !r.lifecycle.physicalDrained.Load() {
