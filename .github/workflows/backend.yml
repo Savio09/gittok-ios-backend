@@ -41,7 +41,19 @@ jobs:
           sudo install -m 0755 "$RUNNER_TEMP/encoder/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v9.0.2" /usr/bin/ffmpeg
           /usr/bin/ffmpeg -version
       - name: Rehearse the reviewed to-do interaction offline
-        run: bash scripts/static_capture/rehearse.sh .reviewed/mvc "$RUNNER_TEMP/todo-rehearsal"
+        id: rehearsal
+        run: |
+          bash scripts/static_capture/rehearse.sh .reviewed/mvc "$RUNNER_TEMP/todo-rehearsal" \
+            2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
+      - name: Keep diagnostics for failed recordings
+        if: failure() && steps.rehearsal.outcome == 'failure'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rehearsal-diagnostics
+          path: |
+            ${{ runner.temp }}/rehearsal.log
+            ${{ runner.temp }}/todo-rehearsal/http.json
+          retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: todo-rehearsal
