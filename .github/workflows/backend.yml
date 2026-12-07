@@ -74,10 +74,26 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Resolve companion revision for the contract check
+        id: peer
+        env:
+          REQUESTED: ${{ inputs.ios_ref }}
+          PR_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
+          REPOSITORY: Savio09/gittok-ui-ios
+        run: |
+          ref=${REQUESTED:-main}
+          if [[ -z "$REQUESTED" && -n "$PR_BRANCH" ]]; then
+            match=$(git ls-remote --heads "https://github.com/$REPOSITORY.git" "refs/heads/$PR_BRANCH")
+            if [[ -n "$match" ]]; then
+              read -r ref _ <<< "$match"
+            fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Companion repository $REPOSITORY at $ref"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Savio09/gittok-ui-ios
-          ref: ${{ inputs.ios_ref || 'main' }}
+          ref: ${{ steps.peer.outputs.ref }}
           path: .contract/ios
           persist-credentials: false
       - name: Compare candidate output to selected client fixtures
