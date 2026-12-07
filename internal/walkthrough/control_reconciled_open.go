@@ -194,8 +194,15 @@ func (s *controlStore) checkReconciliationBaseline(expected uint64) error {
 	if err != nil || sha256.Sum256(raw) != s.digest {
 		return errControlStoreUnavailable
 	}
-	snapshot, err := decodeControlSnapshot(raw)
-	if err != nil || snapshot.Revision != expected {
+	// These bytes match the digest of the snapshot previously decoded in full.
+	// Check the on-disk revision independently without revalidating every
+	// execution while the next admission is waiting on this transaction.
+	var header struct {
+		Snapshot struct {
+			Revision uint64 `json:"revision"`
+		} `json:"snapshot"`
+	}
+	if json.Unmarshal(raw, &header) != nil || header.Snapshot.Revision != expected {
 		return errControlStoreUnavailable
 	}
 	return nil
