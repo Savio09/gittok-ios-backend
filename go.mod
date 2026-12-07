@@ -1,6 +1,6 @@
 module github.com/Savio09/gittok-ios-backend
 
-go 1.26.10
+go 1.26.11
 
 require golang.org/x/mod v0.40.0
 
