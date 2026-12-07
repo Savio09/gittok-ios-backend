@@ -28,7 +28,7 @@ func TestReviewedMediaIsBoundToItsIdentityBytesAndMove(t *testing.T) {
 	o.After[0][3] = 2
 	o.After[1][0] = 2
 	o.Settled = o.After
-	o.Millis = [5]int{20, 330, 345, 600, 910}
+	o.Millis = []int{20, 330, 345, 600, 910}
 	video := []byte("verified fixture bytes")
 	o.MediaBytes = len(video)
 	o.MediaSHA256 = digest(video)
@@ -76,6 +76,21 @@ func TestReviewedMediaIsBoundToItsIdentityBytesAndMove(t *testing.T) {
 	persist(a)
 	reject()
 	o.Settled = o.Before
+	persist(signed())
+	reject()
+	r.Scenario = "todo-persistence-v1"
+	o.InitialLoader, o.ReloadedLoader = strings.Repeat("3", 32), strings.Repeat("4", 32)
+	o.TodoStates = []todoState{{State: "empty"}, {State: "empty"}, {State: "added", Text: "Review the repository"},
+		{State: "complete", Text: "Review the repository"}, {State: "complete", Text: "Review the repository"}}
+	persist(signed())
+	if todo, _ := store.Read(7, r.Slug, o.Commit); todo == nil || todo.Scenario != r.Scenario {
+		t.Fatal("verified to-do persistence unavailable")
+	}
+	o.ReloadedLoader = o.InitialLoader
+	persist(signed())
+	reject()
+	o.ReloadedLoader = strings.Repeat("4", 32)
+	o.TodoStates[4].Text = "different task"
 	persist(signed())
 	reject()
 	if err := os.Remove(path); err != nil {

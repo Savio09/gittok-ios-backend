@@ -1,4 +1,4 @@
-"""Sign a review of a collected 2048 capture after its independent teardown.
+"""Sign a review of a collected static capture after its independent teardown.
 
 This offline command takes an operator-owned archive and a review key. The
 server only receives the public key and the atomically published bundle.
@@ -13,7 +13,7 @@ import stat
 import subprocess
 import tempfile
 
-from candidate import checked_input
+from candidate import HERE, SCENARIOS, checked_input
 
 
 def sha(data):
@@ -52,7 +52,10 @@ def publish(args):
             and hashes[args.source_review.name] == sha(args.source_review.read_bytes())
             and hashes[args.source_zip.name] == sha(args.source_zip.read_bytes())
             and hashes["browser"] == browser["sha256"], "reservation inputs differ")
-    clip = args.state / "2048.mp4"
+    _, scenario, filename = SCENARIOS[review["repo_id"]]
+    if scenario == "todo-persistence-v1":
+        require(hashes.get("observe.py") == sha((HERE / "observe.py").read_bytes()), "unreviewed observer")
+    clip = args.state / filename
     require(0 < clip.stat().st_size == obs["media_bytes"] <= 5 << 20, "unexpected clip size")
     video = clip.read_bytes()
     require(sha(video) == obs["media_sha256"] == args.media_sha256, "clip differs from reviewed digest")
@@ -71,7 +74,7 @@ def publish(args):
     names = ("observation.json", "reservation.json", "browser.json", "http.json", "instance.json", "cleanup.json")
     receipt_hashes = {name: sha((args.state / name).read_bytes()) for name in names}
     report = json.dumps({
-        "kind": "gittok.capture-review.v1", "scenario": "2048-arrow-v1",
+        "kind": "gittok.capture-review.v1", "scenario": scenario,
         "slug": review["owner"] + "/" + review["name"], "repo_id": review["repo_id"],
         "captured_at": http["created"], "duration_ms": duration, "observation": obs,
         "receipt_sha256": sha(json.dumps(receipt_hashes, sort_keys=True).encode()),

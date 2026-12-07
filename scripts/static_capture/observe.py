@@ -1,4 +1,4 @@
-"""Trusted guest observer for a single 2048 move, inside a fresh loopback-only namespace."""
+"""Trusted guest observer for reviewed static applications, inside a fresh loopback-only namespace."""
 
 import base64
 import fcntl
@@ -40,6 +40,7 @@ def chrome(reader, writer):
         BROWSER,
         [
             str(BROWSER),
+            "--headless",
             "--remote-debugging-pipe",
             "--disable-gpu",
             "--disable-background-networking",
@@ -149,17 +150,7 @@ def choose(before):
     return max(choices)[1:]
 
 
-def observe(pipe, attempt, commit):
-    target = pipe.call("Target.createTarget", {"url": "about:blank"}, True)["targetId"]
-    pipe.session = pipe.call(
-        "Target.attachToTarget", {"targetId": target, "flatten": True}, True
-    )["sessionId"]
-    pipe.call("Page.enable")
-    pipe.call(
-        "Emulation.setDeviceMetricsOverride",
-        {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": 1, "mobile": False},
-    )
-    pipe.call("Page.navigate", {"url": "http://127.0.0.1:8000/index.html"})
+def observe_move(pipe, record):
     for _ in range(25):
         if sum(v > 0 for row in board(pipe) for v in row) == 2:
             break
@@ -169,21 +160,6 @@ def observe(pipe, attempt, commit):
     if sum(v > 0 for row in control for v in row) != 2:
         raise ValueError("expected two initial tiles")
     samples = [millis()]
-    frame_times = []
-
-    def record(seconds):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            frame = pipe.call(
-                "Page.captureScreenshot", {"format": "jpeg", "quality": 88}
-            )
-            data = base64.b64decode(frame["data"], validate=True)
-            if len(data) > 500000 or len(frame_times) >= 100:
-                raise ValueError("recording limit")
-            (OUT / f"frame-{len(frame_times):03}.jpg").write_bytes(data)
-            frame_times.append(time.monotonic())
-            time.sleep(0.07)
-
     record(1.15)
     before = board(pipe)
     samples.append(millis())
@@ -206,6 +182,112 @@ def observe(pipe, attempt, commit):
     record(1.4)
     settled = board(pipe)
     samples.append(millis())
+    return {"key": key, "control": control, "before": before, "after": after,
+            "settled": settled, "millis": samples}
+
+
+TODO_TASK = "Review the repository"
+
+
+def todo_state(pipe):
+    frame = pipe.call("Page.getFrameTree")["frameTree"]["frame"]
+    world = pipe.call("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "observer"})
+    # Read the live checkbox property in an isolated world. A checked attribute
+    # in the source HTML need not agree with the state shown after a click.
+    expression = """(() => {
+        const list = document.querySelector('#root ul.todo-list');
+        if (!list) return null;
+        const rows = list.querySelectorAll('li');
+        if (!rows.length && list.textContent.includes('Nothing to do')) return {state:'empty'};
+        if (rows.length !== 1) return null;
+        const text = rows[0].querySelector('span.editable');
+        const check = rows[0].querySelector('input[type=checkbox]');
+        if (!text || !check || check.checked !== !!text.querySelector('s')) return null;
+        return {state:check.checked ? 'complete' : 'added', text:text.textContent};
+    })()"""
+    result = pipe.call("Runtime.evaluate", {"contextId": world["executionContextId"],
+                       "expression": expression, "returnByValue": True})
+    return result["result"].get("value"), frame["loaderId"]
+
+
+def click_selector(pipe, selector):
+    doc = pipe.call("DOM.getDocument")["root"]["nodeId"]
+    node = pipe.call("DOM.querySelector", {"nodeId": doc, "selector": selector})["nodeId"]
+    box = pipe.call("DOM.getBoxModel", {"nodeId": node})["model"]["content"]
+    pos = {"x": sum(box[::2]) / 4, "y": sum(box[1::2]) / 4, "button": "left", "clickCount": 1}
+    for event in ("mousePressed", "mouseReleased"):
+        pipe.call("Input.dispatchMouseEvent", dict(pos, type=event))
+
+
+def observe_todo(pipe, record):
+    for _ in range(25):
+        state, loader = todo_state(pipe)
+        if state == {"state": "empty"}:
+            break
+        time.sleep(0.1)
+    else:
+        raise ValueError("expected an empty to-do list")
+    samples, states = [millis()], [state]
+
+    def sample(expected, *, reloaded=False):
+        state, current = todo_state(pipe)
+        if state != expected or not current or (loader != current) != reloaded:
+            raise ValueError("to-do state or document differs from the expected interaction")
+        states.append(state)
+        samples.append(millis())
+        return current
+
+    record(0.8)
+    click_selector(pipe, 'form input[name=todo]')
+    pipe.call("Input.insertText", {"text": TODO_TASK})
+    record(0.5)
+    sample({"state": "empty"})
+    click_selector(pipe, 'form button')
+    record(0.8)
+    sample({"state": "added", "text": TODO_TASK})
+    click_selector(pipe, '.todo-list input[type=checkbox]')
+    record(0.8)
+    completed = {"state": "complete", "text": TODO_TASK}
+    sample(completed)
+    pipe.call("Page.reload", {"ignoreCache": True})
+    record(1.0)
+    new_loader = sample(completed, reloaded=True)
+    return {"todo_states": states, "initial_loader": loader.lower(), "reloaded_loader": new_loader.lower(),
+            "millis": samples}
+
+
+def observe(pipe, attempt, commit, scenario):
+    target = pipe.call("Target.createTarget", {"url": "about:blank"}, True)["targetId"]
+    pipe.session = pipe.call(
+        "Target.attachToTarget", {"targetId": target, "flatten": True}, True
+    )["sessionId"]
+    pipe.call("Page.enable")
+    pipe.call(
+        "Emulation.setDeviceMetricsOverride",
+        {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": 1, "mobile": False},
+    )
+    pipe.call("Page.navigate", {"url": "http://127.0.0.1:8000/index.html"})
+    frame_times = []
+
+    def record(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            frame = pipe.call(
+                "Page.captureScreenshot", {"format": "jpeg", "quality": 88}
+            )
+            data = base64.b64decode(frame["data"], validate=True)
+            if len(data) > 500000 or len(frame_times) >= 100:
+                raise ValueError("recording limit")
+            (OUT / f"frame-{len(frame_times):03}.jpg").write_bytes(data)
+            frame_times.append(time.monotonic())
+            time.sleep(0.07)
+
+    if scenario == "2048-arrow-v1":
+        evidence = observe_move(pipe, record)
+    elif scenario == "todo-persistence-v1":
+        evidence = observe_todo(pipe, record)
+    else:
+        raise ValueError("unsupported observation scenario")
     manifest = []
     for i, t in enumerate(frame_times):
         delta = (frame_times[i + 1] - t) if i + 1 < len(frame_times) else 0.1
@@ -247,12 +329,7 @@ def observe(pipe, attempt, commit):
     report = {
         "attempt": attempt,
         "commit": commit,
-        "key": key,
-        "control": control,
-        "before": before,
-        "after": after,
-        "settled": settled,
-        "millis": samples,
+        **evidence,
         "frames": len(frame_times),
         "width": WIDTH,
         "height": HEIGHT,
@@ -263,7 +340,7 @@ def observe(pipe, attempt, commit):
     return report
 
 
-def main(attempt, commit):
+def main(attempt, commit, scenario):
     if not re.fullmatch("[0-9a-f]{32}", attempt) or not re.fullmatch(
         "[0-9a-f]{40}", commit
     ):
@@ -348,7 +425,7 @@ def main(attempt, commit):
     try:
         if static_server.poll() is not None or browser_process.poll() is not None:
             raise RuntimeError("static server or browser exited before capture")
-        report = observe(Pipe(read, write), attempt, commit)
+        report = observe(Pipe(read, write), attempt, commit, scenario)
         print(json.dumps(report), flush=True)
     finally:
         os.close(write)
@@ -364,4 +441,4 @@ if __name__ == "__main__":
             raise ValueError("invalid observation trial")
         OUT = ROOT / f"out-{trial}"
         PROFILE = Path(f"/tmp/gittok-browser-home-{trial}")
-        main(sys.argv[1], sys.argv[2])
+        main(sys.argv[1], sys.argv[2], sys.argv[4] if len(sys.argv) > 4 else "2048-arrow-v1")

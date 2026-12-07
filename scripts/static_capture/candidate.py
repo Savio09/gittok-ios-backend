@@ -1,4 +1,4 @@
-"""Operator-side admission, staging and read-only HTTP checks for the pinned 2048 candidate."""
+"""Operator-side admission, staging and read-only HTTP checks for reviewed static candidates."""
 
 import argparse
 import hashlib
@@ -19,21 +19,22 @@ from azure import NoRedirect, now, write_once
 from infra import load
 from watch import owned, timestamp
 
-COMMIT = "478b6ec346e3787f589e4af751378d06ded4cbbc"
+# Only these operator-provided reviews and browser scenarios are admissible.
+SCENARIOS = {
+    17446152: ("gabrielecirulli-2048", "2048-arrow-v1", "2048.mp4"),
+    199115298: ("taniarascia-mvc", "todo-persistence-v1", "todo.mp4"),
+}
 BROWSER_SHA = "7d535ef2947b164e5cc9a3803da693defbc59a25f968e74e2c180c8263c1a644"
 GOOGLE_ZIP_BYTES = 132090545
 
 
 def checked_input(review, bundle):
     meta = json.loads(review.read_bytes())
-    if (meta["repo_id"], meta["commit"], meta["entry"]) != (
-        17446152,
-        COMMIT,
-        "index.html",
-    ):
-        raise ValueError("unexpected repository identity")
+    candidate = SCENARIOS.get(meta["repo_id"])
+    if not candidate or meta != json.loads((HERE / "reviews" / (candidate[0] + ".json")).read_bytes()):
+        raise ValueError("unexpected source review")
     with zipfile.ZipFile(bundle) as z:
-        if sorted(z.namelist()) != sorted(meta["assets"]) or len(z.infolist()) != 27:
+        if sorted(z.namelist()) != sorted(meta["assets"]):
             raise ValueError("unexpected source bundle")
         for info in z.infolist():
             if (
@@ -66,6 +67,7 @@ def reserve(args):
         for p in (
             HERE / "manifest.json",
             HERE / "preflight.py",
+            HERE / "observe.py",
             HERE.parent / "azure_cleanup/watch.py",
             args.review,
             args.bundle,
@@ -99,7 +101,7 @@ def reserve(args):
             "hashes": hashes,
         },
     )
-    print("Reserved $1 for one bounded 2048 attempt.", flush=True)
+    print("Reserved $1 for one reviewed static capture.", flush=True)
 
 
 def upload(c, sid, name, data):
@@ -211,6 +213,12 @@ def create_owned(c, state, manifest):
 
 def stage(args):
     meta = checked_input(args.review, args.bundle)
+    booking = json.loads((args.state / "reservation.json").read_bytes())
+    for path in (args.review, args.bundle, HERE / "observe.py", HERE / "manifest.json", HERE / "preflight.py"):
+        if booking["hashes"].get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
+            raise ValueError("staging input differs from reservation")
+    with zipfile.ZipFile(args.bundle) as bundle:
+        expected_bytes = sum(info.file_size for info in bundle.infolist())
     c = load(args.state)
     manifest = json.loads((HERE / "manifest.json").read_text())
     sid = create_owned(c, args.state, manifest)
@@ -229,8 +237,8 @@ def stage(args):
         if (
             report["repo_id"] != meta["repo_id"]
             or report["commit"] != meta["commit"]
-            or report["verified_http_bytes"] != 586714
-            or report["verified_http_files"] != 27
+            or report["verified_http_bytes"] != expected_bytes
+            or report["verified_http_files"] != len(meta["assets"])
         ):
             raise ValueError("HTTP asset receipt mismatch")
         write_once(

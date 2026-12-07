@@ -1,7 +1,7 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from observe import board, choose
+from observe import TODO_TASK, board, choose, observe_todo
 
 
 def tile(x, y):
@@ -26,3 +26,30 @@ class BoardObserverTest(unittest.TestCase):
         pipe.call.return_value = {"root": {"children": [tile(1, 2), tile(1, 2)]}}
         with self.assertRaisesRegex(ValueError, "overlapping"):
             board(pipe)
+
+
+class TodoObserverTest(unittest.TestCase):
+    def observe(self, *, new_document, restored_text=TODO_TASK):
+        original = "A" * 32
+        empty = {"state": "empty"}
+        complete = {"state": "complete", "text": TODO_TASK}
+        observations = [
+            (empty, original), (empty, original), ({"state": "added", "text": TODO_TASK}, original),
+            (complete, original), ({"state": "complete", "text": restored_text}, new_document),
+        ]
+        pipe = Mock()
+        with patch("observe.todo_state", side_effect=observations), patch("observe.click_selector"):
+            report = observe_todo(pipe, Mock())
+        pipe.call.assert_any_call("Page.reload", {"ignoreCache": True})
+        return report
+
+    def test_completion_survives_a_new_document(self):
+        report = self.observe(new_document="B" * 32)
+        self.assertEqual(report["todo_states"][-1], {"state": "complete", "text": TODO_TASK})
+        self.assertNotEqual(report["initial_loader"], report["reloaded_loader"])
+
+    def test_stale_document_or_different_restored_task_fails(self):
+        with self.assertRaises(ValueError):
+            self.observe(new_document="A" * 32)
+        with self.assertRaises(ValueError):
+            self.observe(new_document="B" * 32, restored_text="Something else")

@@ -29,6 +29,11 @@ type Store struct {
 	key ed25519.PublicKey
 }
 type artifact struct{ Review, Signature, Video []byte }
+type todoState struct {
+	State string `json:"state"`
+	Text  string `json:"text,omitempty"`
+}
+
 type review struct {
 	Kind          string
 	Slug          string
@@ -41,10 +46,35 @@ type review struct {
 		Attempt, Commit                 string
 		Key                             sandbox.Direction
 		Before, After, Settled, Control sandbox.Board
-		Millis                          [5]int
-		MediaBytes                      int    `json:"media_bytes"`
-		MediaSHA256                     string `json:"media_sha256"`
+		Millis                          []int
+		TodoStates                      []todoState `json:"todo_states,omitempty"`
+		InitialLoader                   string      `json:"initial_loader,omitempty"`
+		ReloadedLoader                  string      `json:"reloaded_loader,omitempty"`
+		MediaBytes                      int         `json:"media_bytes"`
+		MediaSHA256                     string      `json:"media_sha256"`
 	}
+}
+
+func (r review) observedInteraction() bool {
+	o := r.Observation
+	switch r.Scenario {
+	case "2048-arrow-v1":
+		return o.Key == sandbox.Right && sandbox.ObservedMove(o.Control, o.Before, o.Key, o.After, o.Settled)
+	case "todo-persistence-v1":
+		const task = "Review the repository"
+		expected := [...]todoState{{State: "empty"}, {State: "empty"}, {State: "added", Text: task},
+			{State: "complete", Text: task}, {State: "complete", Text: task}}
+		if len(o.TodoStates) != len(expected) || !validHex(o.InitialLoader, 32) || !validHex(o.ReloadedLoader, 32) || o.InitialLoader == o.ReloadedLoader {
+			return false
+		}
+		for i, s := range expected {
+			if o.TodoStates[i] != s {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func Open(dir, keyPath string) (*Store, error) {
@@ -107,7 +137,7 @@ func (s *Store) Read(id int64, slug, commit string) (*apimodel.Recording, []byte
 		return nil, nil
 	}
 	o := r.Observation
-	if r.Kind != "gittok.capture-review.v1" || r.Scenario != "2048-arrow-v1" || r.Slug != slug || r.RepoID != id || o.Commit != commit || !validHex(o.Attempt, 32) || !validHex(r.ReceiptSHA256, 64) || r.DurationMS <= 0 || r.DurationMS > 60000 || o.MediaBytes != len(a.Video) || o.MediaSHA256 != digest(a.Video) || o.Key != sandbox.Right || !sandbox.ObservedMove(o.Control, o.Before, o.Key, o.After, o.Settled) {
+	if r.Kind != "gittok.capture-review.v1" || r.Slug != slug || r.RepoID != id || o.Commit != commit || !validHex(o.Attempt, 32) || !validHex(r.ReceiptSHA256, 64) || r.DurationMS <= 0 || r.DurationMS > 60000 || o.MediaBytes != len(a.Video) || o.MediaSHA256 != digest(a.Video) || len(o.Millis) != 5 || !r.observedInteraction() {
 		return nil, nil
 	}
 	if _, err = time.Parse(time.RFC3339Nano, r.CapturedAt); err != nil {
