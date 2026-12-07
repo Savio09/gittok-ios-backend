@@ -31,11 +31,15 @@ jobs:
           ref: b4d5992a03efeaaac0d49bfe71d63ed3e0b85555
           path: .reviewed/mvc
           persist-credentials: false
-      - name: Install media encoder if absent
+      - name: Install the pinned Linux capture encoder
+        timeout-minutes: 3
         run: |
-          if ! command -v ffmpeg; then
-            sudo apt-get update -qq && sudo apt-get install -y ffmpeg
-          fi
+          python3 -m pip --isolated install --no-deps --only-binary=:all: --require-hashes \
+            --retries 2 --timeout 20 --target "$RUNNER_TEMP/encoder" -r /dev/stdin <<'REQUIREMENTS'
+          imageio-ffmpeg==0.8.2 --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1
+          REQUIREMENTS
+          sudo install -m 0755 "$RUNNER_TEMP/encoder/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v9.0.2" /usr/bin/ffmpeg
+          /usr/bin/ffmpeg -version
       - name: Rehearse the reviewed to-do interaction offline
         run: bash scripts/static_capture/rehearse.sh .reviewed/mvc "$RUNNER_TEMP/todo-rehearsal"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
