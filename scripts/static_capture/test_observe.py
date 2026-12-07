@@ -35,10 +35,11 @@ class TodoObserverTest(unittest.TestCase):
         complete = {"state": "complete", "text": TODO_TASK}
         observations = [
             (empty, original), (empty, original), ({"state": "added", "text": TODO_TASK}, original),
-            (complete, original), ({"state": "complete", "text": restored_text}, new_document),
+            (complete, original), *[({"state": "complete", "text": restored_text}, new_document)] * 42,
         ]
         pipe = Mock()
-        with patch("observe.todo_state", side_effect=observations), patch("observe.click_selector"):
+        pipe.call.return_value = {"frameTree": {"frame": {"loaderId": new_document}}}
+        with patch("observe.todo_state", side_effect=observations), patch("observe.click_selector"), patch("observe.time.sleep"):
             report = observe_todo(pipe, Mock())
         pipe.call.assert_any_call("Page.reload", {"ignoreCache": True})
         return report

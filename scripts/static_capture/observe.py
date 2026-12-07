@@ -195,6 +195,7 @@ def todo_state(pipe):
     # Read the live checkbox property in an isolated world. A checked attribute
     # in the source HTML need not agree with the state shown after a click.
     expression = """(() => {
+        if (document.readyState !== 'complete') return null;
         const list = document.querySelector('#root ul.todo-list');
         if (!list) return null;
         const rows = list.querySelectorAll('li');
@@ -250,6 +251,17 @@ def observe_todo(pipe, record):
     completed = {"state": "complete", "text": TODO_TASK}
     sample(completed)
     pipe.call("Page.reload", {"ignoreCache": True})
+    # A screenshot requested while Chrome is replacing the document can stall.
+    # Wait for the new loader and restored UI before recording the final frames.
+    for _ in range(40):
+        frame = pipe.call("Page.getFrameTree")["frameTree"]["frame"]
+        if frame["loaderId"] != loader:
+            restored, current = todo_state(pipe)
+            if current == frame["loaderId"] and restored == completed:
+                break
+        time.sleep(0.05)
+    else:
+        raise ValueError("completed task did not reload in a new document")
     record(1.0)
     new_loader = sample(completed, reloaded=True)
     return {"todo_states": states, "initial_loader": loader.lower(), "reloaded_loader": new_loader.lower(),
