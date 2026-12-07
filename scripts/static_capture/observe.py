@@ -60,13 +60,13 @@ class Pipe:
         self.seq = 0
         self.session = None
 
-    def call(self, name, params=None, browser=False):
+    def call(self, name, params=None, browser=False, timeout=6):
         self.seq += 1
         message = {"id": self.seq, "method": name, "params": params or {}}
         if self.session and not browser:
             message["sessionId"] = self.session
         os.write(self.writer, json.dumps(message).encode() + b"\0")
-        end = time.monotonic() + 6
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             pos = self.buffer.find(b"\0")
             if pos < 0:
@@ -269,7 +269,8 @@ def observe_todo(pipe, record):
 
 
 def observe(pipe, attempt, commit, scenario):
-    target = pipe.call("Target.createTarget", {"url": "about:blank"}, True)["targetId"]
+    # This first response includes cold browser startup on a fresh runner.
+    target = pipe.call("Target.createTarget", {"url": "about:blank"}, browser=True, timeout=20)["targetId"]
     pipe.session = pipe.call(
         "Target.attachToTarget", {"targetId": target, "flatten": True}, True
     )["sessionId"]
