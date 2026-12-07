@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: gittok-api-staging
+    runtime: go
+    plan: free
+    branch: main
+    autoDeployTrigger: checksPass
+    buildCommand: go build -mod=readonly -trimpath -o bin/gittok ./cmd/server
+    startCommand: ./bin/gittok
+    healthCheckPath: /healthz
+    envVars:
+      - key: GITHUB_PUBLIC_TOKEN
+        sync: false
+      - key: WALKTHROUGH_MODE
+        value: disabled
