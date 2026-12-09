@@ -13,3 +13,5 @@ services:
         sync: false
       - key: WALKTHROUGH_MODE
         value: disabled
+      - key: SOURCE_TRACE_DIR
+        value: staging/source-traces

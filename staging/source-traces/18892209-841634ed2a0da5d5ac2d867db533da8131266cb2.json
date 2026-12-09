@@ -1,0 +1,39 @@
+{
+  "repo_id": 18892209,
+  "slug": "tartley/colorama",
+  "commit": "841634ed2a0da5d5ac2d867db533da8131266cb2",
+  "title": "From demo06.py to AnsiToWin32",
+  "tracked": 49,
+  "indexed": 23,
+  "partial": false,
+  "unresolved_or_external": 381,
+  "blocks": [
+    {
+      "title": "main",
+      "explanation": "Line 26 calls just_fix_windows_console in colorama/initialise.py.",
+      "symbol": "main",
+      "path": "demos/demo06.py",
+      "start": 25,
+      "end": 28,
+      "code": "def main():\n    colorama.just_fix_windows_console()\n    pos = lambda y, x: Cursor.POS(x, y)\n    # draw a white border."
+    },
+    {
+      "title": "just_fix_windows_console",
+      "explanation": "Line 82 calls AnsiToWin32 in colorama/ansitowin32.py.",
+      "symbol": "just_fix_windows_console",
+      "path": "colorama/initialise.py",
+      "start": 80,
+      "end": 84,
+      "code": "    # native ANSI support in the console as a side-effect. We only need to actually\n    # replace sys.stdout/stderr if we're in the old-style conversion mode.\n    new_stdout = AnsiToWin32(sys.stdout, convert=None, strip=None, autoreset=False)\n    if new_stdout.convert:\n        sys.stdout = new_stdout"
+    },
+    {
+      "title": "AnsiToWin32",
+      "explanation": "The call from just_fix_windows_console resolves to this definition on line 72.",
+      "symbol": "AnsiToWin32",
+      "path": "colorama/ansitowin32.py",
+      "start": 72,
+      "end": 79,
+      "code": "class AnsiToWin32:\n    '''\n    Implements a 'write()' method which, on Windows, will strip ANSI character\n    sequences from the text, and if outputting to a tty, will convert them into\n    win32 function calls.\n    '''\n    ANSI_CSI_RE = re.compile('\\001?\\033\\\\[((?:\\\\d|;)*)([a-zA-Z])\\002?')   # Control Sequence Introducer\n    ANSI_OSC_RE = re.compile('\\001?\\033\\\\]([^\\a]*)(\\a)\\002?')             # Operating System Command"
+    }
+  ]
+}
