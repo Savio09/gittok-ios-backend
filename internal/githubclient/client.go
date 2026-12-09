@@ -24,7 +24,9 @@ const (
 // Client talks to the GitHub REST API. It is safe for concurrent use. Construct
 // one with New and share it; it owns no per-request state.
 type Client struct {
+	diagnostics *httpDiagnostics
 	httpClient  *http.Client
+	scheduler   *Scheduler
 	token       string
 	baseURL     string
 	userAgent   string
@@ -123,7 +125,7 @@ func New(token string, opts ...Option) *Client {
 		isolated.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		transport = isolated
 	}
-	copied.Transport = budgetTransport{base: transport}
+	copied.Transport = budgetTransport{base: transport, scheduler: c.scheduler, diagnostics: c.diagnostics}
 	c.httpClient = &copied
 	c.mode = "anonymous"
 	if token != "" {
@@ -163,7 +165,7 @@ func (c *Client) get(ctx context.Context, path string, v any) error {
 			if errors.As(err, &policy) {
 				return policy // a refused redirect is terminal, not transient
 			}
-			if errors.Is(err, ErrCallBudget) || ctx.Err() != nil {
+			if errors.Is(err, ErrCallBudget) || errors.Is(err, ErrScheduledBusy) || errors.Is(err, ErrRateLimited) || ctx.Err() != nil {
 				return err
 			}
 			lastErr = err // transport error — transient, retry
@@ -179,6 +181,15 @@ func (c *Client) get(ctx context.Context, path string, v any) error {
 		resp.Body = capResponse(ctx, resp.Body)
 		done, ra, err := classify(resp, c.baseURL+path, v)
 		resp.Body.Close()
+		if c.scheduler != nil && errors.Is(err, ErrRateLimited) {
+			c.scheduler.mu.Lock()
+			limited := c.scheduler.blockedLocked(scheduleResource(path))
+			c.scheduler.mu.Unlock()
+			if limited != nil {
+				return limited
+			}
+			return err
+		}
 		if done {
 			return err
 		}

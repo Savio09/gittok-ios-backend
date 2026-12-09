@@ -15,16 +15,17 @@ import (
 )
 
 type candidate struct {
-	section    apimodel.SectionKind
-	claim      apimodel.Claim
-	component  string
-	round      int
-	tier       int  // product relevance, most relevant first (see relevance.go)
-	dep        bool // a dependency declaration (budgeted)
-	productDep bool
-	low        bool // lower priority (budgeted)
-	script     bool
-	readme     bool
+	section      apimodel.SectionKind
+	claim        apimodel.Claim
+	component    string
+	round        int
+	tier         int  // product relevance, most relevant first (see relevance.go)
+	dep          bool // a dependency declaration (budgeted)
+	productDep   bool
+	low          bool // lower priority (budgeted)
+	script       bool
+	readme       bool
+	contribution bool
 }
 
 func metadataClaims(in Input) []candidate {
@@ -148,6 +149,7 @@ func candidatesContext(ctx context.Context, in Input, cls crawler.Classification
 		out = append(out, kc) // the reserved explanation leads the preview
 	}
 	out = append(out, metadataClaims(in)...)
+	out = append(out, contributionCandidates(ctx, in)...)
 	var files []candidate
 	rounds := map[string]int{}
 	seen := map[claimKey]bool{}

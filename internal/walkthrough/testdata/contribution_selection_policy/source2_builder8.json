@@ -1,0 +1,1 @@
+{"Version":2,"Builder":8,"Limits":{"Timeout":30000000000,"MaxTreeEntries":5000,"MaxDepth":12,"MaxFiles":16,"MaxFileBytes":65536,"MaxTotalBytes":524288,"MaxAPICalls":80,"MaxResponseBytes":16777216}}

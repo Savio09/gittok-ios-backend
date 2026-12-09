@@ -92,10 +92,11 @@ type depDecl struct {
 
 // component is one independently declared unit of the repository.
 type component struct {
-	root      string        // "" for the repository root; otherwise the directory, original case
-	manifests []manifestRef // every manifest the component owns, path-sorted, with read state
-	paths     []string      // every listed, read or failed path it owns, path-sorted
-	deps      []depDecl     // declarations parsed from its readable manifests, in manifest order
+	requirementIssues []string
+	root              string        // "" for the repository root; otherwise the directory, original case
+	manifests         []manifestRef // every manifest the component owns, path-sorted, with read state
+	paths             []string      // every listed, read or failed path it owns, path-sorted
+	deps              []depDecl     // declarations parsed from its readable manifests, in manifest order
 }
 
 // owns reports whether p lies inside the component's directory.
@@ -195,11 +196,24 @@ func buildInventory(x *inspIndex) []*component {
 		if x.ctx.Err() != nil {
 			return nil
 		}
+		primary := c.manifest(kindRequirements)
+		if primary.readable() {
+			deps, issues := acquiredRequirements(x, c, primary.path)
+			c.deps = append(c.deps, deps...)
+			c.requirementIssues = append(c.requirementIssues, issues...)
+		}
 		for _, m := range c.manifests {
 			if x.ctx.Err() != nil {
 				return nil
 			}
-			if m.readable() {
+			if m.kind == kindRequirements {
+				// A referenced constraint is not an independent installation root. An
+				// unrelated primary-scope manifest, however, cannot silently disappear.
+				_, visited := x.requirementSources[m.path]
+				if m.path != primary.path && !visited && scopeRank(c.rel(m.path)) <= 1 {
+					c.requirementIssues = append(c.requirementIssues, m.path+" is an independent requirements manifest whose installation scope was not established")
+				}
+			} else if m.readable() {
 				c.deps = append(c.deps, manifestDeps(m)...)
 			}
 		}
@@ -276,10 +290,13 @@ func manifestDeps(m manifestRef) []depDecl {
 			}
 		}
 	case kindRequirements:
-		for _, line := range pyRequirementLines(m.content) {
+		for _, line := range pyRequirementLines(completeRequirementContent(m.content, m.complete())) {
 			add("requirements", pyDistName(line), line)
 		}
 	case kindPubspec:
+		if !m.complete() {
+			return nil // YAML scalar completeness is unknown at a byte boundary.
+		}
 		var p pubspec
 		if yaml.Unmarshal([]byte(m.content), &p) == nil {
 			for _, n := range sortedKeys(p.Dependencies) {

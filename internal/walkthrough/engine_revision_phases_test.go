@@ -50,7 +50,7 @@ func TestRevisionPairWith4001RemainingNeverPaysForOneTokenRewrite(t *testing.T) 
 		t.Fatal(err)
 	}
 	budget := engineBudget{calls: 2, output: cfg.MaxOutputTokens - 4001}
-	_, accepted, err := engine.revise(context.Background(), "tight-pair", inv.Snapshot(), draft, revisionRejected(review), &budget, func(string) {})
+	_, accepted, err := engine.revise(context.Background(), "tight-pair", inv.Snapshot(), draft, revisionRejected(review), legacyPreviewFrame(inv.Repo(), inv.Snapshot().CapturedAt), &budget, func(string) {})
 	if err != nil || !accepted.Accepted || calls != 2 {
 		t.Fatalf("funded tight pair failed: %v calls=%d", err, calls)
 	}

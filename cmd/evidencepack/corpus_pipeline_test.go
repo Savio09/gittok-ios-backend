@@ -52,7 +52,7 @@ func (m *snapshotServer) start(t *testing.T) *httptest.Server {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		case rest == "":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"name": name, "full_name": m.s.Repo, "owner": map[string]any{"login": owner},
+				"id": 12, "private": false, "name": name, "full_name": m.s.Repo, "owner": map[string]any{"login": owner},
 				"language": m.s.Language, "default_branch": m.s.RequestedRef, "archived": m.s.Archived,
 				"html_url": m.s.SourceURL,
 			})
@@ -115,7 +115,7 @@ func runPipeline(t *testing.T, m *snapshotServer) (analysis, error) {
 	t.Helper()
 	srv := m.start(t)
 	owner, name, _ := strings.Cut(m.s.Repo, "/")
-	c := githubclient.New("t", githubclient.WithBaseURL(srv.URL), githubclient.WithMaxRetries(0))
+	c := githubclient.New("", githubclient.WithBaseURL(srv.URL), githubclient.WithMaxRetries(0))
 	return analyze(context.Background(), c, owner, name)
 }
 
@@ -284,7 +284,7 @@ func TestCorpusPipelineFinalFileCancellation(t *testing.T) {
 	}}
 	srv := m.start(t)
 	owner, name, _ := strings.Cut(s.Repo, "/")
-	c := githubclient.New("t", githubclient.WithBaseURL(srv.URL), githubclient.WithMaxRetries(0))
+	c := githubclient.New("", githubclient.WithBaseURL(srv.URL), githubclient.WithMaxRetries(0))
 	if _, err := analyze(ctx, c, owner, name); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}

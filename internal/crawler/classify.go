@@ -1,10 +1,8 @@
 package crawler
 
 import (
-	"encoding/json"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
@@ -190,6 +188,12 @@ func (ix *repoIndex) blockUninspectedManifests() {
 	unparsed(ix.pyproj, ix.pyOK)
 	unparsed(ix.cargo, ix.cargoOK)
 	unparsed(ix.goMod, ix.goModOK)
+	if ix.pubspec.complete() {
+		unparsed(ix.pubspec, pubspecParsed(ix.pubspec.content))
+	}
+	if ix.pubspec.state == StateTruncated {
+		ix.block(apimodel.KindMobile, ix.st.describe(ix.pubspec.path)+"; YAML declarations were withheld because their scalar boundaries are unknown")
+	}
 }
 
 // scope is the directory-hint rank of a path within this component (see
@@ -272,11 +276,11 @@ func (ix *repoIndex) blockUninspectedPythonDependencies() {
 	if ix.pyHasProject && ix.pyProj.dynamicDependencies() {
 		ix.block(apimodel.KindBackend, ix.pyproj.path+" declares its dependencies dynamic; they are computed at build time and were not evaluated")
 	}
-	if ix.reqs.readable() {
-		_, unsupported := parseRequirements(ix.reqs.content)
-		for _, u := range unsupported {
-			ix.block(apimodel.KindBackend, ix.reqs.path+" "+u)
-		}
+	if ix.reqs.state == StateTruncated {
+		ix.block(apimodel.KindBackend, ix.st.describe(ix.reqs.path)+"; a framework requirement may lie in the unread remainder")
+	}
+	for _, issue := range ix.comp.requirementIssues {
+		ix.block(apimodel.KindBackend, issue)
 	}
 	if ix.setupPy.present() && !ix.pyHasProject {
 		ix.block(apimodel.KindBackend, ix.setupPy.path+" is executable Python; its install_requires was not evaluated, so its dependencies are unknown")
@@ -301,22 +305,6 @@ func scopeRank(p string) int {
 	default:
 		return 1
 	}
-}
-
-// unreadGoEntries lists primary-scope main.go paths the component owns whose
-// content was not read.
-func (ix *repoIndex) unreadGoEntries() []string {
-	if !ix.isGo() {
-		return nil
-	}
-	var unread []string
-	for _, p := range ix.paths {
-		if strings.ToLower(path.Base(p)) == "main.go" && ix.scope(p) <= 1 && !ix.isRead(p) {
-			unread = append(unread, p)
-		}
-	}
-	sort.Strings(unread)
-	return unread
 }
 
 func (ix *repoIndex) isRead(p string) bool {
@@ -382,11 +370,6 @@ func contextObs(o Observation) Observation {
 	return o
 }
 
-// commandObs cites a Go command by its package clause.
-func commandObs(g goFile) Observation {
-	return spanObs(g.path, g.pkgStart, g.pkgEnd, "main", constructGoPackageMain, "package main (produces a binary)")
-}
-
 // firstRelPrefix returns the first owned path whose component-relative form
 // starts with prefix, or "".
 func (ix *repoIndex) firstRelPrefix(prefix string) string {
@@ -409,17 +392,28 @@ func detectMobile(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			groups = append(groups, evidenceGroup{obs})
 		}
 	}
-	// Flutter projects declare a Flutter SDK dependency in pubspec.yaml — read
-	// from the parsed dependency tables, so the word in a comment does not count.
-	if ix.pubspec.readable() {
-		if table := pubspecFlutterTable(ix.pubspec.content); table != "" {
-			groups = append(groups, evidenceGroup{fieldObs(ix.pubspec.path, []string{table, "flutter"}, "", "declares a Flutter SDK dependency in "+table+" (mobile)")})
+	// Flutter libraries and plugins also depend on the SDK, and plugins can
+	// contain android/ and ios/ implementations. Neither is an application entry.
+	if ix.pubspec.complete() {
+		switch table := pubspecFlutterTable(ix.pubspec.content); table {
+		case "dependencies":
+			if p, ok := ix.firstPrimaryPath(func(rel string) bool { return rel == "lib/main.dart" }); ok {
+				groups = append(groups, evidenceGroup{
+					fieldObs(ix.pubspec.path, []string{table, "flutter", "sdk"}, "flutter", "declares the Flutter SDK in runtime dependencies"),
+					listingObs([]string{p}, constructFlutterEntry, "Flutter application entry (lib/main.dart)"),
+				})
+			} else {
+				ix.note(ix.pubspec.path + " declares the Flutter SDK, but no conventional application entry was observed; SDK libraries and plugins are not mobile apps")
+			}
+		case "dev_dependencies":
+			ix.note(ix.pubspec.path + " declares the Flutter SDK only in dev_dependencies; development tooling does not establish an application")
 		}
 	}
-	// Native shells side by side are a strong mobile signal on their own; the
-	// witness is the listed paths that establish both directories.
-	if android, ios := ix.firstRelPrefix("android/"), ix.firstRelPrefix("ios/"); android != "" && ios != "" {
-		groups = append(groups, evidenceGroup{listingObs([]string{android, ios}, constructNativeShells, "android/ and ios/ app directories both present (native mobile shells)")})
+	// Native shells remain independent evidence only outside pubspec components.
+	if !ix.pubspec.present() {
+		if android, ios := ix.firstRelPrefix("android/"), ix.firstRelPrefix("ios/"); android != "" && ios != "" {
+			groups = append(groups, evidenceGroup{listingObs([]string{android, ios}, constructNativeShells, "android/ and ios/ app directories both present (native mobile shells)")})
+		}
 	}
 	return apimodel.KindMobile, groups
 }
@@ -470,6 +464,9 @@ func (ix *repoIndex) runtimeDep(name, what string) (Observation, bool) {
 }
 
 func detectFrontend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
+	if len(ix.viteLibraryEvidence(false)) > 0 || ix.viteFrontendUncertain() {
+		return apimodel.KindFrontend, nil
+	}
 	// A web framework establishes an application only as a *runtime* dependency.
 	// A build tool in devDependencies (vite) or a peer dependency (a UI
 	// library's react) does not make the package a frontend product.
@@ -495,7 +492,7 @@ func detectFrontend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 }
 
 // frontendEntry finds an app entry in the component: an index.html, a src/App
-// root component, a src/main bootstrap, or an app build config (vite/next/…),
+// root component, a src/main bootstrap, or an app-specific build config (next/…),
 // witnessed by the listed path.
 func (ix *repoIndex) frontendEntry() (Observation, bool) {
 	if p, ok := ix.firstPrimaryPath(func(lp string) bool { return path.Base(lp) == "index.html" }); ok {
@@ -528,7 +525,7 @@ func (ix *repoIndex) hasPrimaryAppShell() bool {
 // isAppConfig reports whether a path is a web-app framework build config.
 func isAppConfig(lower string) bool {
 	switch path.Base(lower) {
-	case "vite.config.ts", "vite.config.js", "next.config.js", "next.config.mjs",
+	case "next.config.js", "next.config.mjs",
 		"nuxt.config.ts", "nuxt.config.js", "svelte.config.js", "astro.config.mjs",
 		"angular.json":
 		return true
@@ -539,10 +536,8 @@ func isAppConfig(lower string) bool {
 // --- backend -----------------------------------------------------------------
 
 var (
-	goServerDeps   = []string{"github.com/gin-gonic/gin", "github.com/labstack/echo", "github.com/gofiber/fiber", "github.com/go-chi/chi", "github.com/gorilla/mux"}
 	nodeServerDeps = []string{"express", "fastify", "koa", "@nestjs/core", "@hapi/hapi", "hapi"}
 	pyServerDeps   = []string{"fastapi", "flask", "django", "starlette", "uvicorn", "sanic", "aiohttp", "tornado"}
-	rustServerDeps = []string{"axum", "actix-web", "rocket", "warp"}
 )
 
 func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
@@ -568,8 +563,8 @@ func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	}
 	// Rust: a binary target that depends on a web framework.
 	if bin, binObs, _ := ix.rustBinTarget(); bin == yes {
-		if dep := cargoDep(ix.cargoM, rustServerDeps); dep != "" {
-			groups = append(groups, evidenceGroup{binObs, fieldObs(ix.cargo.path, []string{"dependencies", dep}, "", "a binary target depends on \""+dep+"\" (web framework)")})
+		if dep, ok := cargoDep(ix.cargoM, rustServerDeps); ok {
+			groups = append(groups, evidenceGroup{binObs, dep.observation(ix.cargo.path, "web framework")})
 		}
 	}
 	// A Dockerfile's EXPOSE is deployment metadata: a port the image declares it
@@ -577,7 +572,7 @@ func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	// listens on it. It is kept as supporting context beside independent backend
 	// evidence and otherwise surfaced as a note; it never decides the role.
 	if ix.docker.readable() {
-		if start, end, port := dockerExposeSpan(ix.docker.content); port != "" {
+		if start, end, port := dockerExposeSpan(ix.docker.content, ix.docker.complete()); port != "" {
 			if len(groups) > 0 {
 				groups = append(groups, evidenceGroup{contextObs(spanObs(ix.docker.path, start, end, "", constructDockerExpose, "declares EXPOSE "+port+" (a deployment port the image declares; not observed listening)"))})
 			} else {
@@ -589,14 +584,6 @@ func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 }
 
 // --- cli ---------------------------------------------------------------------
-
-var (
-	goCLIDeps = []string{
-		"github.com/spf13/cobra", "github.com/urfave/cli", "gopkg.in/urfave/cli.v1",
-		"github.com/spf13/pflag", "github.com/alecthomas/kong", "github.com/alecthomas/kingpin", "gopkg.in/alecthomas/kingpin.v2",
-	}
-	rustCLIDeps = []string{"clap", "structopt", "argh"}
-)
 
 func detectCLI(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	var groups []evidenceGroup
@@ -648,11 +635,15 @@ func detectCLI(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	if bin, binObs, why := ix.rustBinTarget(); bin == unknown && ix.cargo.present() {
 		ix.block(apimodel.KindBackend, why)
 	} else if bin == yes {
-		cliDep, serverDep := cargoDep(ix.cargoM, rustCLIDeps), cargoDep(ix.cargoM, rustServerDeps)
+		cliDep, hasCLI := cargoDep(ix.cargoM, rustCLIDeps)
+		_, hasServer := cargoDep(ix.cargoM, rustServerDeps)
+		unresolved := ix.cargoRuntimeUncertainty()
 		switch {
-		case cliDep != "":
-			groups = append(groups, evidenceGroup{binObs, fieldObs(ix.cargo.path, []string{"dependencies", cliDep}, "", "a binary target depends on \""+cliDep+"\" (CLI parser)")})
-		case serverDep != "":
+		case unresolved:
+		// Unknown runtime identity/activation cannot prove absence of a server.
+		case hasCLI:
+			groups = append(groups, evidenceGroup{binObs, cliDep.observation(ix.cargo.path, "CLI parser")})
+		case hasServer:
 			// a server binary; detectBackend owns it
 		case ix.cargo.complete():
 			groups = append(groups, evidenceGroup{binObs, scopeObs(ix.cargo.path, []string{ix.cargo.path}, constructCompleteReads, 0, AbsenceCargoWebFramework,
@@ -707,7 +698,14 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			entryField = "exports"
 		}
 		_, binState := ix.pkg.commandEntry()
-		if entryField != "" && binState == no && !ix.hasPrimaryAppShell() {
+		viteEvidence := ix.viteLibraryEvidence(false)
+		if entryField != "" && binState == no && len(viteEvidence) > 0 && ix.pkgRef.complete() {
+			// A literal library build establishes a library product even when
+			// the repository also carries an HTML demonstration page.
+			ix.viteLibraryEvidence(true)
+			groups = append(groups, append(evidenceGroup{fieldObs(ix.pkgRef.path, []string{entryField}, "", "declares a package library entry")}, viteEvidence...))
+		} else if entryField != "" && binState == no && !ix.hasPrimaryAppShell() {
+			viteEvidence := ix.viteLibraryEvidence(true)
 			ok := true
 			if !ix.pkgRef.complete() {
 				ix.block(apimodel.KindCLI, "cannot conclude the package installs no command: "+ix.st.describe(ix.pkgRef.path))
@@ -729,6 +727,7 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 					fieldObs(ix.pkgRef.path, []string{entryField}, "", `declares a lib entry ("`+entryField+`") and no app or executable command (importable package)`),
 					premise,
 				})
+				groups[len(groups)-1] = append(groups[len(groups)-1], viteEvidence...)
 			}
 		}
 	}
@@ -769,323 +768,7 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 	return apimodel.KindLibrary, groups
 }
 
-// --- language / Go helpers ---------------------------------------------------
-
-// isGo reports whether the component is a Go module (or, for the repository
-// root, a Go repository without a module file).
-func (ix *repoIndex) isGo() bool {
-	return ix.goMod.present() || (ix.isRoot && ix.language == "go")
-}
-
-func isGoSource(p string) bool {
-	lp := strings.ToLower(p)
-	return strings.HasSuffix(lp, ".go") && !strings.HasSuffix(lp, "_test.go")
-}
-
-// primaryGoFiles are the read Go sources in the component's primary scope —
-// excluding example, docs and tooling directories.
-func (ix *repoIndex) primaryGoFiles() []goFile {
-	var out []goFile
-	for _, g := range ix.goFiles {
-		if ix.scope(g.path) <= 1 {
-			out = append(out, g)
-		}
-	}
-	return out
-}
-
-func (ix *repoIndex) goFileAt(p string) (goFile, bool) {
-	for _, g := range ix.goFiles {
-		if g.path == p {
-			return g, true
-		}
-	}
-	return goFile{}, false
-}
-
-// goCommand returns a primary-scope, non-test Go source whose package clause is
-// main. The clause is read from the file itself, so a clipped file still counts
-// as a command — the clause is a positive fact.
-func (ix *repoIndex) goCommand() (goFile, bool) {
-	cmds := ix.goCommands()
-	if len(cmds) == 0 {
-		return goFile{}, false
-	}
-	return cmds[0], true
-}
-
-// goCommands returns one read file per primary-scope command directory (a
-// package clause naming main), path-sorted, so evidence cites every command the
-// inspection saw rather than only the first.
-func (ix *repoIndex) goCommands() []goFile {
-	var out []goFile
-	seen := map[string]bool{}
-	for _, g := range ix.primaryGoFiles() {
-		if dir := path.Dir(g.path); !g.test && g.pkg == "main" && !seen[dir] {
-			seen[dir] = true
-			out = append(out, g)
-		}
-	}
-	return out
-}
-
-// commandObservations cites every read command.
-func (ix *repoIndex) commandObservations() []Observation {
-	var out []Observation
-	for _, c := range ix.goCommands() {
-		out = append(out, commandObs(c))
-	}
-	return out
-}
-
-// goNoServerPremise reports whether "this command starts no server" is backed by
-// inspected source. Its scope is the command's own package and the module's
-// declared requirements:
-//
-//   - the listing covers every file at the command directory's depth;
-//   - every non-test Go file listed in (or read from) the command's directory was
-//     read in full and parsed;
-//   - go.mod was read in full and parsed, so no server framework requirement is
-//     hiding in it;
-//   - the command imports no package from its own module, since imports are not
-//     followed and a server could be started there.
-//
-// Third-party packages other than the recognised server frameworks are not
-// inspected; that bound is part of the documented policy.
-func (ix *repoIndex) goNoServerPremise(cmd goFile) (bool, []string) {
-	var why []string
-	if err := validateGoPackageListing(ix.st, ix.noServerScope(cmd)); err != nil {
-		why = append(why, err.Error())
-	}
-	dir := path.Dir(cmd.path)
-	seen := map[string]bool{}
-	check := func(p string) {
-		if seen[p] || path.Dir(p) != dir || !isGoSource(p) {
-			return
-		}
-		seen[p] = true
-		g, read := ix.goFileAt(p)
-		switch {
-		case !read:
-			why = append(why, ix.st.describe(p)+"; it may contain a server call")
-		case !g.complete:
-			why = append(why, ix.st.describe(p)+"; a server call may lie in the unread remainder")
-		case !g.parsed:
-			why = append(why, p+" could not be parsed ("+g.parseErr+"); a server call cannot be ruled out")
-		}
-		for _, u := range g.uncertain {
-			why = append(why, p+" "+u)
-		}
-	}
-	for _, p := range ix.paths {
-		check(p)
-	}
-	if !ix.goMod.complete() || !ix.goModOK {
-		why = append(why, "go.mod was not read in full and parsed; a server framework requirement cannot be ruled out")
-	}
-	if ix.modPath != "" {
-		for _, g := range ix.goFiles {
-			if path.Dir(g.path) != dir || g.test {
-				continue
-			}
-			for _, im := range g.imports {
-				if im == ix.modPath || strings.HasPrefix(im, ix.modPath+"/") {
-					why = append(why, g.path+" imports "+im+" from its own module, which was not followed; a server started there cannot be ruled out")
-				}
-			}
-		}
-	}
-	return len(why) == 0, why
-}
-
-// goImportablePackage returns a read, primary-scope, non-test Go source whose
-// package is importable from outside the module: not main and not under an
-// internal/ or cmd/ directory.
-func (ix *repoIndex) goImportablePackage() (goFile, bool) {
-	// Prefer the module root's own package — the one the module path imports.
-	files := ix.primaryGoFiles()
-	sort.SliceStable(files, func(i, j int) bool {
-		return dirOf(files[i].path) == ix.comp.root && dirOf(files[j].path) != ix.comp.root
-	})
-	for _, g := range files {
-		if g.test || g.pkg == "" || g.pkg == "main" || strings.HasSuffix(g.pkg, "_test") {
-			continue
-		}
-		dir := "/" + path.Dir(ix.comp.rel(g.path)) + "/"
-		if strings.Contains(dir, "/internal/") || strings.HasPrefix(dir, "/cmd/") {
-			continue
-		}
-		return g, true
-	}
-	return goFile{}, false
-}
-
-// goNoCommandPremise reports whether "this module has no command" is backed by
-// inspected evidence. Go places a command's package in its own directory, and by
-// convention commands live at the module root or under cmd/<name>/. The premise
-// therefore requires:
-//
-//   - the module root's package clause to be known from a read file (or the
-//     listing to show no root Go files at all);
-//   - the listing to cover cmd/<name>/ and every Go file listed under cmd/ to
-//     have an established package clause;
-//   - every listed main.go to have been read (enforced by the unread-entry block).
-//
-// A command placed in some other directory, under a file name other than
-// main.go, is outside this bounded scope; that blind spot is documented here
-// rather than closed by fetching every file.
-func (ix *repoIndex) goNoCommandPremise() (bool, []string) {
-	var why []string
-	rootListed, rootKnown, rootExample := false, false, ""
-	for _, p := range ix.goCandidatePaths() {
-		if dirOf(p) != ix.comp.root {
-			continue
-		}
-		rootListed = true
-		if g, ok := ix.goFileAt(p); ok && g.pkg != "" {
-			rootKnown = true
-		} else if rootExample == "" {
-			rootExample = p
-		}
-	}
-	switch {
-	case rootListed && !rootKnown:
-		why = append(why, "the module root's package clause was not inspected ("+ix.st.describe(rootExample)+"); the root could be a command")
-	case !rootListed && !ix.covers(1):
-		why = append(why, "the listing may omit Go files at the module root; the root could be a command")
-	}
-	if !ix.covers(3) {
-		why = append(why, "the listing does not cover cmd/<name>/; a command there cannot be ruled out")
-	}
-	for _, p := range ix.goCandidatePaths() {
-		if strings.HasPrefix(strings.ToLower(ix.comp.rel(p)), "cmd/") {
-			g, read := ix.goFileAt(p)
-			switch {
-			case !read:
-				why = append(why, ix.st.describe(p)+"; it may be a command")
-			case g.pkg == "":
-				why = append(why, p+" has no established package clause; it may be a command")
-			}
-		}
-	}
-	return len(why) == 0, dedupe(why)
-}
-
-// noCommandScope is the basis of goNoCommandPremise: go.mod, then every Go
-// source under cmd/ and the read module-root sources whose package clauses it
-// consulted, path-sorted. Its witness re-derives each clause (see
-// validateGoNoCommand), so no premise rests on a tree name alone.
-func (ix *repoIndex) noCommandScope() []string {
-	var files []string
-	for _, p := range ix.goCandidatePaths() {
-		rel := ix.comp.rel(p)
-		if strings.HasPrefix(strings.ToLower(rel), "cmd/") {
-			files = append(files, p)
-		} else if dirOf(p) == ix.comp.root {
-			if g, ok := ix.goFileAt(p); ok && g.pkg != "" {
-				files = append(files, p)
-			}
-		}
-	}
-	sort.Strings(files)
-	return append([]string{ix.goMod.path}, files...)
-}
-
-// goCandidatePaths lists every primary-scope, non-test Go source the component
-// owns, path-sorted.
-func (ix *repoIndex) goCandidatePaths() []string {
-	var out []string
-	for _, p := range ix.paths {
-		if isGoSource(p) && ix.scope(p) <= 1 {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// unreadGoSample names a few unread Go sources, for a limitation.
-func (ix *repoIndex) unreadGoSample() string {
-	var unread []string
-	for _, p := range ix.goCandidatePaths() {
-		if !ix.isRead(p) {
-			unread = append(unread, p)
-		}
-	}
-	if len(unread) == 0 {
-		return ""
-	}
-	if len(unread) > 3 {
-		unread = append(unread[:3], "…")
-	}
-	return " (listed but not read: " + strings.Join(unread, ", ") + ")"
-}
-
-// goServerObservation returns evidence that a Go component is a server: a read
-// source containing a call the type checker resolved to a net/http server entry
-// point (see scanServerCalls), witnessed by the call's exact span; or a declared
-// server-framework requirement in go.mod, witnessed by the require field. Both
-// are positive static facts, so they may come from a partial file; neither says
-// the server was observed running.
-func (ix *repoIndex) goServerObservation() (Observation, bool) {
-	for _, g := range ix.primaryGoFiles() {
-		// go build excludes _test.go; test calls are not product-role evidence.
-		// https://pkg.go.dev/cmd/go@go1.25.5#hdr-Compile_packages_and_dependencies
-		if g.test {
-			continue
-		}
-		if len(g.serverCalls) > 0 {
-			c := g.serverCalls[0]
-			what := "net/http package function"
-			if c.method {
-				what = "method on *net/http.Server"
-			}
-			detail := "contains a call expression " + c.callee + "(…) at line " + strconv.Itoa(c.line) + ", resolved to the " + what + " " +
-				c.callee[strings.LastIndex(c.callee, ".")+1:] + " (static syntax, not observed running)"
-			return spanObs(g.path, c.start, c.end, g.content[c.start:c.end], constructGoServerCall, detail), true
-		}
-	}
-	if req, ver := ix.goRequirement(goServerDeps); req != "" {
-		return fieldObs(ix.goMod.path, []string{"require", req}, ver, "requires \""+req+"\" (server framework)"), true
-	}
-	return Observation{}, false
-}
-
-// goRequirement returns the full module path and version of the first go.mod
-// requirement matching one of wants (canonical module families),
-// parsed with the official module-file parser so a module named only in a
-// comment never counts.
-func (ix *repoIndex) goRequirement(wants []string) (modPath, version string) {
-	if !ix.goMod.readable() {
-		return "", ""
-	}
-	f, err := parseGoModSource(ix.goMod.path, ix.goMod.content)
-	if err != nil {
-		return "", ""
-	}
-	for _, w := range wants {
-		for _, r := range f.Require {
-			if matchesGoModule(r.Mod.Path, w) {
-				return r.Mod.Path, r.Mod.Version
-			}
-		}
-	}
-	return "", ""
-}
-
-// noServerScope is the basis of the no-server premise: go.mod and every non-test
-// Go file the component lists in the command's directory.
-func (ix *repoIndex) noServerScope(cmd goFile) []string {
-	paths := []string{ix.goMod.path}
-	dir := path.Dir(cmd.path)
-	for _, p := range ix.paths {
-		if path.Dir(p) == dir && isGoSource(p) {
-			paths = append(paths, p)
-		}
-	}
-	return paths
-}
-
-// --- Rust helpers ------------------------------------------------------------
+// --- shared premise state ----------------------------------------------------
 
 // tristate is a premise's answer when its scope may not have been inspected.
 type tristate int
@@ -1095,59 +778,6 @@ const (
 	yes
 	no
 )
-
-// rustBinTarget reports whether the crate has a binary target: yes, with the
-// witnessed observation, from an explicit [[bin]] table or Cargo's implicit
-// src/main.rs, src/bin/<name>.rs or src/bin/<name>/main.rs; no only when the full
-// Cargo.toml was read and the listing covers those locations; unknown otherwise.
-func (ix *repoIndex) rustBinTarget() (tristate, Observation, string) {
-	if !ix.cargo.readable() || !ix.cargoOK {
-		return unknown, Observation{}, "Cargo.toml was not read and parsed"
-	}
-	if len(ix.cargoM.Bin) > 0 {
-		return yes, fieldObs(ix.cargo.path, []string{"bin"}, "", "declares a [[bin]] target"), ""
-	}
-	if !cargoBinDiscoveryKnown(ix.cargoM, ix.cargo.complete()) {
-		return unknown, Observation{}, ix.st.describe(ix.cargo.path) + "; binary autodiscovery settings are unknown"
-	}
-	auto := cargoAutobins(ix.cargoM)
-	if auto {
-		for _, p := range ix.paths {
-			if cargoImplicitBin(ix.comp.rel(p)) {
-				o := listingObs([]string{p}, constructRustBinTarget, p+" (Cargo's implicit binary target)")
-				o.Witness.Path = ix.cargo.path
-				return yes, o, ""
-			}
-		}
-	}
-	if !ix.cargo.complete() {
-		return unknown, Observation{}, ix.st.describe(ix.cargo.path) + "; a [[bin]] table may lie in the unread remainder"
-	}
-	if auto && !ix.covers(4) {
-		return unknown, Observation{}, "the listing does not cover src/main.rs and src/bin/, so a binary target cannot be ruled out"
-	}
-	return no, Observation{}, ""
-}
-
-// rustLibTarget returns the crate's library target, witnessed by an explicit
-// [lib] table or — when autolib is on — Cargo's implicit src/lib.rs.
-func (ix *repoIndex) rustLibTarget() (Observation, bool) {
-	if !ix.cargoOK {
-		return Observation{}, false
-	}
-	if ix.cargoM.Lib != nil {
-		return fieldObs(ix.cargo.path, []string{"lib"}, "", "declares a [lib] target"), true
-	}
-	if !cargoLibDiscoveryKnown(ix.cargoM, ix.cargo.complete()) || !cargoAutolib(ix.cargoM) {
-		return Observation{}, false
-	}
-	if p, ok := ix.firstPrimaryPath(func(lp string) bool { return lp == "src/lib.rs" }); ok {
-		o := listingObs([]string{p}, constructRustLibTarget, p+" (Cargo's implicit library target)")
-		o.Witness.Path = ix.cargo.path
-		return o, true
-	}
-	return Observation{}, false
-}
 
 // --- Python helpers ----------------------------------------------------------
 
@@ -1194,10 +824,28 @@ func (ix *repoIndex) pyServerObservation() (Observation, bool) {
 
 // dockerExposeSpan returns the byte span of the first EXPOSE instruction in a
 // Dockerfile and the first port it declares; port is "" when there is none.
-func dockerExposeSpan(dockerfile string) (start, end int, port string) {
+// Continued instructions are withheld rather than interpreting a partial port.
+// Either Docker escape character is treated conservatively as a continuation;
+// parsing directives is not needed to establish an ordinary single-line EXPOSE.
+func dockerExposeSpan(dockerfile string, complete bool) (start, end int, port string) {
+	if !complete {
+		// The final physical line may end midway through the declared port.
+		dockerfile = dockerfile[:strings.LastIndexByte(dockerfile, '\n')+1]
+	}
 	offset := 0
+	continued := false
 	for line := range strings.SplitSeq(dockerfile, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			offset += len(line) + 1
+			continue // comments/empty lines do not terminate a continued instruction
+		}
+		wasContinued := continued
+		continued = strings.HasSuffix(trimmed, "\\") || strings.HasSuffix(trimmed, "`")
+		if wasContinued || continued {
+			offset += len(line) + 1
+			continue
+		}
 		if fields := strings.Fields(trimmed); len(fields) >= 2 && strings.EqualFold(fields[0], "EXPOSE") {
 			s := offset + strings.Index(line, trimmed)
 			return s, s + len(trimmed), fields[1]
@@ -1227,62 +875,4 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
-}
-
-// --- package.json ------------------------------------------------------------
-
-type packageJSON struct {
-	Name                 string            `json:"name"`
-	Private              bool              `json:"private"`
-	Main                 string            `json:"main"`
-	Module               string            `json:"module"`
-	Exports              json.RawMessage   `json:"exports"`
-	Bin                  json.RawMessage   `json:"bin"`
-	Workspaces           json.RawMessage   `json:"workspaces"`
-	Scripts              map[string]string `json:"scripts"`
-	Dependencies         map[string]string `json:"dependencies"`
-	DevDependencies      map[string]string `json:"devDependencies"`
-	PeerDependencies     map[string]string `json:"peerDependencies"`
-	OptionalDependencies map[string]string `json:"optionalDependencies"`
-}
-
-// parsePackageJSON decodes package.json best-effort; malformed JSON yields nil
-// so callers record a parse limitation rather than reading absent content as a
-// negative fact.
-func parsePackageJSON(content string) *packageJSON {
-	var p packageJSON
-	if err := json.Unmarshal([]byte(content), &p); err != nil {
-		return nil
-	}
-	return &p
-}
-
-// depCategory names which dependency table a package was declared in, kept
-// distinct so a role decision can tell a runtime dependency (evidence of what
-// the product uses) from a build-time dev dependency (evidence of how it is
-// built) — the two must not be conflated.
-type depCategory string
-
-const (
-	depRuntime depCategory = "dependencies"
-	depDev     depCategory = "devDependencies"
-	depPeer    depCategory = "peerDependencies"
-)
-
-// lookupDep returns the declared version and the category a dependency was found
-// in, checking runtime, then dev, then peer. ok is false when the name is absent.
-func (p *packageJSON) lookupDep(name string) (version string, cat depCategory, ok bool) {
-	for _, e := range []struct {
-		m   map[string]string
-		cat depCategory
-	}{
-		{p.Dependencies, depRuntime},
-		{p.DevDependencies, depDev},
-		{p.PeerDependencies, depPeer},
-	} {
-		if v, found := e.m[name]; found {
-			return v, e.cat, true
-		}
-	}
-	return "", "", false
 }

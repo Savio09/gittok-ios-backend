@@ -3,6 +3,7 @@ package githubclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"time"
@@ -119,6 +120,8 @@ func (p *repoPayload) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+var errRepositoryPrivacyMetadata = errors.New("githubclient: incomplete or contradictory repository privacy metadata")
+
 // GetRepo fetches metadata for a single repository. It returns ErrNotFound when
 // the repo does not exist or is private to the token.
 func (c *Client) GetRepo(ctx context.Context, owner, name string) (Repo, error) {
@@ -126,6 +129,20 @@ func (c *Client) GetRepo(ctx context.Context, owner, name string) (Repo, error) 
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 	if err := c.get(ctx, path, &p); err != nil {
 		return Repo{}, err
+	}
+	// Missing privacy is not an observed private repository. Preserve that
+	// distinction as an ordinary metadata error before flattening into Public.
+	if p.Private == nil {
+		return Repo{}, errRepositoryPrivacyMetadata
+	}
+	if p.Visibility != "" {
+		expected := "public"
+		if *p.Private {
+			expected = "private"
+		}
+		if p.Visibility != expected {
+			return Repo{}, errRepositoryPrivacyMetadata
+		}
 	}
 	return p.repo(), nil
 }

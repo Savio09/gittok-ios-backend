@@ -203,6 +203,29 @@
     },
     {
       "kind": "decision",
+      "title": "Contribution documents",
+      "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+      "claims": [
+        {
+          "label": "Contribution document",
+          "source": {
+            "kind": "file",
+            "ref": ".github/CONTRIBUTING.md",
+            "lines": "3-3",
+            "url": "https://github.com/cli/cli/blob/9490d204a2ba95434153dedce99898ce9f281426/.github/CONTRIBUTING.md#L3-L3"
+          },
+          "excerpt": "Hi! Thanks for your interest in contributing to the GitHub CLI!",
+          "explanation": "The inspected document \".github/CONTRIBUTING.md\" states: \"Hi! Thanks for your interest in contributing to the GitHub CLI!\".",
+          "supports": "An attributed passage from this document at the cited revision.",
+          "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
       "title": "Coverage notes",
       "body": "Lower-priority declarations are not shown.",
       "evidence_mode": "not_executed"

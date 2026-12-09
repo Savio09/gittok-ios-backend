@@ -1,0 +1,214 @@
+{
+  "source_context": {
+    "scope": "metadata_only",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sections": [
+      {
+        "kind": "decision",
+        "title": "Coverage notes",
+        "body": "Source analysis is unavailable for this walkthrough. Contribution guidance is unavailable in the inspected sources.",
+        "evidence_mode": "not_executed"
+      }
+    ]
+  },
+  "presentation": "walkthrough",
+  "id": "owner/project",
+  "github_id": 12,
+  "owner": "owner",
+  "name": "project",
+  "slug": "owner/project",
+  "kind": "other",
+  "kind_evidence_status": "unknown",
+  "evidence_mode": "not_executed",
+  "description": "Fixture purpose",
+  "github_url": "https://github.com/owner/project",
+  "sections": [
+    {
+      "id": "scene-v1-9ac39b1532e8f0a98b9266f6c683af80e23eff4b0019ff7bb8c5e85838502d0b",
+      "kind": "idea",
+      "title": "What it does",
+      "body": "Fixture purpose",
+      "claims": [
+        {
+          "id": "statement-v1-8473e3bcdf9a6e286485b51f975294dd10e1f3f4e272c930d92d9f606b74f082",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture purpose",
+            "lines": [
+              "Fixture purpose"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Purpose",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture purpose",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-f57abab215d9d97f8280081b319ca16cb94e83fca6c161a787f1175311a893f7",
+            "claim_id": "statement-v1-8473e3bcdf9a6e286485b51f975294dd10e1f3f4e272c930d92d9f606b74f082"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    },
+    {
+      "id": "scene-v1-e01be1c24cdb34705e385d6ad21464994338cdd42956717baf0d25f90af85876",
+      "kind": "how",
+      "title": "How it works",
+      "body": "Fixture action\n\nFixture mechanism\n\nFixture result",
+      "claims": [
+        {
+          "id": "statement-v1-3af2d1ccdab0f4eaa6383f044d9ef923543467f79d8094ba423e80dc64c7c110",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture action",
+            "lines": [
+              "Fixture action"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Input",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture action",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        },
+        {
+          "id": "statement-v1-671a73747ceed232e08892a8cafd12887c2ec2e17916874f355be7531f169947",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture mechanism",
+            "lines": [
+              "Fixture mechanism"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Mechanism",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture mechanism",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        },
+        {
+          "id": "statement-v1-b47fe5414ab4f3c97b3b8f8f711026acf5d7750d04f5fec20dbd5894664fcd0c",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture result",
+            "lines": [
+              "Fixture result"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Result",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture result",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-2029bdbc4852864fc899f6f215c197a200be78e282aa716904e0f57929471fab",
+            "claim_id": "statement-v1-3af2d1ccdab0f4eaa6383f044d9ef923543467f79d8094ba423e80dc64c7c110"
+          },
+          {
+            "id": "beat-v1-71fe4c9abacf2dba6d3f83ab74a7cb58b678ad7a7da2d647b72eae46e10d3930",
+            "claim_id": "statement-v1-671a73747ceed232e08892a8cafd12887c2ec2e17916874f355be7531f169947"
+          },
+          {
+            "id": "beat-v1-b02258612962987813a0024b38a820b6f7bb51a3302e7a3b4eae9d953b03e9f8",
+            "claim_id": "statement-v1-b47fe5414ab4f3c97b3b8f8f711026acf5d7750d04f5fec20dbd5894664fcd0c"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    },
+    {
+      "id": "scene-v1-673757d88117fb06bd48bd91507a81f1109eae1f6d6023f02409a260e624a6a7",
+      "kind": "handoff",
+      "title": "Where to look next",
+      "body": "Fixture handoff",
+      "claims": [
+        {
+          "id": "statement-v1-91b13025dc28c46f23cd62d6e1edc52735d08805ea819485a636d37d63fcdef0",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture handoff",
+            "lines": [
+              "Fixture handoff"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Next step",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture handoff",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-1af8989bee0f6144e22fc2d00f87f137350eae102a0d1000088af0174b5dc592",
+            "claim_id": "statement-v1-91b13025dc28c46f23cd62d6e1edc52735d08805ea819485a636d37d63fcdef0"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    }
+  ]
+}

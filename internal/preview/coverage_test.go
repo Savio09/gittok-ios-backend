@@ -11,7 +11,7 @@ import (
 
 func coverageBody(p apimodel.RepoPreview) (string, bool) {
 	for _, s := range p.Sections {
-		if s.Kind == apimodel.SectionDecision {
+		if s.Kind == apimodel.SectionDecision && s.Title == "Coverage notes" {
 			return s.Body, true
 		}
 	}
@@ -77,7 +77,7 @@ func TestCoverageNotesFollowTypedState(t *testing.T) {
 			in.Coverage = Coverage{IdentityUnverified: true, ContentsIncomplete: true, SymlinksExcluded: true}
 			in.Inspection.Scope.DepthLimited = true
 			in.Inspection.Unavailable = []crawler.Unavailable{{Path: "a", Reason: "b"}}
-		}, []string{identity, unread, partTree}, nil},
+		}, []string{identity, partTree}, []string{"analysis time limit"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := rustCLIInput(githubTreeFor("o", "r"))

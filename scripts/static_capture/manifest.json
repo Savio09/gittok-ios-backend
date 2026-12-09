@@ -1,0 +1,13 @@
+{
+  "labels": {"project":"gittok","experiment":"sav53","purpose":"static-web-capture"},
+  "sourcesRef":{"diskImage":{"name":"python-3.12-code-interpreter","isPublic":true}},
+  "resources":{"cpu":"2000m","memory":"4096Mi","disk":"10Gi"},
+  "lifecycle":{
+    "autoSuspendPolicy":{"enabled":true,"interval":300,"mode":"None"},
+    "autoDeletePolicy":{"enabled":true,"trigger":"AfterCreation","deleteIntervalInSeconds":600}
+  },
+  "egressPolicy":{
+    "http":{"defaultAction":"Deny","trafficInspection":"Full","enforcementMode":"Enforced"},
+    "transportRules":{"defaultAction":"Deny","rules":[]}
+  }
+}

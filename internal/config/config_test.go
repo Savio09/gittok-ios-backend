@@ -5,12 +5,18 @@ import (
 	"testing"
 )
 
-func TestLoadMissingTokenFails(t *testing.T) {
+func TestLoadPublicOnlyWithoutLegacyCredential(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("PORT", "")
-
-	if _, err := Load(); err == nil {
-		t.Fatal("Load() succeeded with no GITHUB_TOKEN, want error")
+	for _, public := range []string{"", "public-token"} {
+		t.Setenv("GITHUB_PUBLIC_TOKEN", public)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("public-only server must not require an unused legacy credential: %v", err)
+		}
+		if cfg.PublicToken != public {
+			t.Fatal("public credential not preserved")
+		}
 	}
 }
 
@@ -24,9 +30,6 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Port != defaultPort {
 		t.Errorf("Port = %d, want %d", cfg.Port, defaultPort)
-	}
-	if cfg.GitHubToken != "test-token" {
-		t.Errorf("GitHubToken = %q, want test-token", cfg.GitHubToken)
 	}
 }
 

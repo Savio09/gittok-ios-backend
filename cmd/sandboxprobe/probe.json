@@ -1,0 +1,15 @@
+{
+  "labels": {"project":"gittok","experiment":"sav53","purpose":"expiry-qualification"},
+  "sourcesRef": {"diskImage":{"name":"ubuntu","isPublic":true}},
+  "entrypoint": ["/usr/bin/timeout"],
+  "cmd": ["180", "/usr/bin/sha256sum", "/dev/zero"],
+  "resources": {"cpu":"250m","memory":"512Mi","disk":"5Gi"},
+  "lifecycle": {
+    "autoSuspendPolicy":{"enabled":true,"interval":300,"mode":"None"},
+    "autoDeletePolicy":{"enabled":true,"trigger":"AfterCreation","deleteIntervalInSeconds":120}
+  },
+  "egressPolicy": {
+    "http":{"defaultAction":"Deny","trafficInspection":"Full","enforcementMode":"Enforced"},
+    "transportRules":{"defaultAction":"Deny","rules":[]}
+  }
+}

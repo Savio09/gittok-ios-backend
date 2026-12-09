@@ -20,6 +20,8 @@ type Input struct {
 	Repo       githubclient.Repo
 	Inspection crawler.Inspection
 	CapturedAt time.Time
+	// MetadataObservedAt is separate from source capture; zero means unrecorded.
+	MetadataObservedAt time.Time
 	// Coverage is the typed acquisition state summarized for readers.
 	Coverage Coverage
 	// Limitations are internal diagnostics (paths, provider and parser
@@ -30,7 +32,7 @@ type Input struct {
 // BuilderVersion identifies the preview builder's output semantics. Bump it
 // whenever ranking, schema or claim wording changes, so stored previews built
 // by an older builder are never served as current.
-const BuilderVersion = 5
+const BuilderVersion = 11
 
 // Build is pure: no GitHub requests, environment, model calls or current clock.
 func Build(in Input) apimodel.RepoPreview {
@@ -46,6 +48,10 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 		in.Coverage.FilesNotAcquired = true
 		return BuildContext(context.Background(), in)
 	}
+	if in.Coverage.IdentityUnverified {
+		in.Inspection.Files, in.Inspection.Paths = nil, nil
+		in.Inspection.Revision = crawler.Revision{}
+	}
 	if ctx.Err() != nil || (in.Coverage.AnalysisIncomplete && len(in.Inspection.Paths)+len(in.Inspection.Files) > 0) {
 		return metadataOnly()
 	}
@@ -53,7 +59,7 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 	if !ValidIdentity(r.Owner, r.Name) {
 		return apimodel.RepoPreview{Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted}
 	}
-	p := apimodel.RepoPreview{ID: r.Owner + "/" + r.Name, Owner: r.Owner, Name: r.Name, Slug: r.Owner + "/" + r.Name, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted, GitHubURL: repoURL(r)}
+	p := apimodel.RepoPreview{ID: r.Owner + "/" + r.Name, GitHubID: r.ID, Owner: r.Owner, Name: r.Name, Slug: r.Owner + "/" + r.Name, Kind: apimodel.KindOther, KindEvidenceStatus: apimodel.EvidenceUnknown, EvidenceMode: apimodel.NotExecuted, GitHubURL: repoURL(r)}
 	classification := crawler.ClassifyContext(ctx, in.Inspection)
 	if ctx.Err() != nil {
 		return metadataOnly()
@@ -95,6 +101,7 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 			p.Sections = append(p.Sections, section)
 		}
 	}
+	p.Sections = append(p.Sections, contributionSection(claims))
 	if notes := coverageNotes(in, classification, explained, omitted); len(notes) > 0 {
 		p.Sections = append(p.Sections, apimodel.Section{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: strings.Join(notes, "\n"), EvidenceMode: apimodel.NotExecuted})
 	}
