@@ -67,24 +67,52 @@ def scan(root, commit):
     }
 
 
+def statement_context(node):
+    """Retain a short syntactic unit, never a fixed number of neighboring lines."""
+    end = node.end_lineno
+    if isinstance(node, ast.If) and end - node.lineno >= 8:
+        # In a long if/elif chain the first arm can still fit on one screen.
+        end = node.body[-1].end_lineno
+    if end - node.lineno >= 8:
+        return {}
+    if isinstance(node, ast.If):
+        kind = "branch"
+    elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        kind = "loop"
+    elif node.end_lineno > node.lineno:
+        kind = "statement"
+    else:
+        return {}
+    result = {"region": [node.lineno, end], "kind": kind}
+    if isinstance(node, ast.If):
+        condition = ast.unparse(node.test)
+        if len(condition) <= 60 and condition.isprintable():
+            result["condition"] = condition
+    return result
+
+
 def definition_context(node):
     """Keep the author's short description and a real decision in a terminal function."""
     context = {}
     doc = ast.get_docstring(node)
     if doc:
-        first = doc.strip().split("\n", 1)[0].strip()
-        if 1 <= len(first) <= 140 and first.isprintable():
-            context["purpose"] = first
+        paragraph = " ".join(doc.strip().split("\n\n", 1)[0].split())
+        first, period, _ = paragraph.partition(". ")
+        summary = first + ("." if period else "")
+        if 1 <= len(summary) <= 140 and summary.isprintable():
+            context["purpose"] = summary
     if not isinstance(node, ast.ClassDef):
         for statement in node.body:
             if isinstance(statement, (ast.If, ast.For, ast.While, ast.Try, ast.Return, ast.Raise)):
                 context["decision"] = statement.lineno
+                context.update(statement_context(statement))
                 break
     return context
 
 
-def visit(node, owner, lines, path, root, script, blocks, calls):
+def visit(node, owner, lines, path, root, script, blocks, calls, context=None):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        context = None
         owner = f"{path}:{node.lineno}"
         blocks[owner] = {
             "name": node.name,
@@ -93,9 +121,14 @@ def visit(node, owner, lines, path, root, script, blocks, calls):
             "end": node.end_lineno,
             **definition_context(node),
         }
+    elif isinstance(node, ast.stmt) and owner:
+        # Prefer the nearest compact decision to a single statement inside it.
+        if (not context or node.lineno > context["region"][1]
+                or isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While))):
+            context = statement_context(node)
     if isinstance(node, ast.Call) and owner:
         fn = node.func
-        edge = {"from": owner, "line": node.lineno}
+        edge = {"from": owner, "line": node.lineno, **(context or {})}
         calls.append(edge)
         if isinstance(fn, (ast.Name, ast.Attribute)):
             # AST columns are UTF-8 byte offsets. Jedi positions count text characters.
@@ -116,7 +149,7 @@ def visit(node, owner, lines, path, root, script, blocks, calls):
                 else:
                     edge["to"] = f"{target_path.as_posix()}:{targets[0].line}"
     for child in ast.iter_child_nodes(node):
-        visit(child, owner, lines, path, root, script, blocks, calls)
+        visit(child, owner, lines, path, root, script, blocks, calls, context)
 
 
 if __name__ == "__main__":
