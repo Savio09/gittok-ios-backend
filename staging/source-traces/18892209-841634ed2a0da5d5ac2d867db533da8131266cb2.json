@@ -2,38 +2,77 @@
   "repo_id": 18892209,
   "slug": "tartley/colorama",
   "commit": "841634ed2a0da5d5ac2d867db533da8131266cb2",
-  "title": "How Colorama handles color on Windows",
+  "title": "How Colorama turns codes into color",
   "tracked": 49,
   "indexed": 23,
   "partial": false,
   "unresolved_or_external": 381,
   "blocks": [
     {
-      "title": "main",
-      "explanation": "Before drawing a white border, the demo calls just_fix_windows_console(). Follow line 26 to see what changes.",
-      "symbol": "main",
-      "path": "demos/demo06.py",
-      "start": 25,
-      "end": 28,
-      "code": "def main():\n    colorama.just_fix_windows_console()\n    pos = lambda y, x: Cursor.POS(x, y)\n    # draw a white border."
-    },
-    {
-      "title": "just_fix_windows_console",
-      "explanation": "Line 82 wraps the terminal output in AnsiToWin32. The next two lines replace Python’s standard output only if it needs conversion.",
-      "symbol": "just_fix_windows_console",
-      "path": "colorama/initialise.py",
-      "start": 80,
-      "end": 84,
-      "code": "    # native ANSI support in the console as a side-effect. We only need to actually\n    # replace sys.stdout/stderr if we're in the old-style conversion mode.\n    new_stdout = AnsiToWin32(sys.stdout, convert=None, strip=None, autoreset=False)\n    if new_stdout.convert:\n        sys.stdout = new_stdout"
-    },
-    {
-      "title": "AnsiToWin32",
-      "explanation": "ANSI codes tell a terminal how to style text. For Windows consoles that need help, this class translates those codes into Windows commands.",
-      "symbol": "AnsiToWin32",
+      "focus_start": 176,
+      "focus_end": 177,
+      "contribution": "Compare the two paths with stripping on and off. Which one should a log file use?",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testWriteStripsAnsi",
+        "start": 76,
+        "end": 86
+      },
+      "title": "Print or process?",
+      "explanation": "A terminal can display color, but a log file may show stray symbols. Colorama sends text through a filter when it needs to strip or translate formatting codes.",
+      "symbol": "write",
       "path": "colorama/ansitowin32.py",
-      "start": 72,
-      "end": 79,
-      "code": "class AnsiToWin32:\n    '''\n    Implements a 'write()' method which, on Windows, will strip ANSI character\n    sequences from the text, and if outputting to a tty, will convert them into\n    win32 function calls.\n    '''\n    ANSI_CSI_RE = re.compile('\\001?\\033\\\\[((?:\\\\d|;)*)([a-zA-Z])\\002?')   # Control Sequence Introducer\n    ANSI_OSC_RE = re.compile('\\001?\\033\\\\]([^\\a]*)(\\a)\\002?')             # Operating System Command"
+      "start": 175,
+      "end": 182,
+      "code": "    def write(self, text):\n        if self.strip or self.convert:\n            self.write_and_convert(text)\n        else:\n            self.wrapped.write(text)\n            self.wrapped.flush()\n        if self.autoreset:\n            self.reset_all()"
+    },
+    {
+      "focus_start": 202,
+      "focus_end": 204,
+      "contribution": "Try two color codes in a row. Check that the text on both sides still appears exactly once.",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testWriteAndConvertStripsAllValidAnsi",
+        "start": 123,
+        "end": 147
+      },
+      "title": "Keep the words",
+      "explanation": "A color code can sit between two words. The loop prints the text before each code, handles the code, then prints what’s left.",
+      "symbol": "write_and_convert",
+      "path": "colorama/ansitowin32.py",
+      "start": 198,
+      "end": 205,
+      "code": "        cursor = 0\n        text = self.convert_osc(text)\n        for match in self.ANSI_CSI_RE.finditer(text):\n            start, end = match.span()\n            self.write_plain_text(text, cursor, start)\n            self.convert_ansi(*match.groups())\n            cursor = end\n        self.write_plain_text(text, cursor, len(text))"
+    },
+    {
+      "focus_start": 215,
+      "focus_end": 217,
+      "contribution": "Try the same message in both modes. Check that only one calls the Windows console.",
+      "title": "When to translate",
+      "explanation": "Only conversion mode sends commands to Windows. With stripping alone, the words pass through without changing the console color.",
+      "symbol": "convert_ansi",
+      "path": "colorama/ansitowin32.py",
+      "start": 214,
+      "end": 217,
+      "code": "    def convert_ansi(self, paramstring, command):\n        if self.convert:\n            params = self.extract_params(command, paramstring)\n            self.call_win32(command, params)"
+    },
+    {
+      "focus_start": 241,
+      "focus_end": 246,
+      "contribution": "The test puts an unknown code (99) between valid ones. What should happen if it comes first?",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testCallWin32UsesLookup",
+        "start": 211,
+        "end": 222
+      },
+      "title": "Apply a style",
+      "explanation": "The letter “m” marks a style command. Colorama looks up each number in order and skips unknown values, so a later color can still work.",
+      "symbol": "call_win32",
+      "path": "colorama/ansitowin32.py",
+      "start": 238,
+      "end": 246,
+      "code": "    def call_win32(self, command, params):\n        if command == 'm':\n            for param in params:\n                if param in self.win32_calls:\n                    func_args = self.win32_calls[param]\n                    func = func_args[0]\n                    args = func_args[1:]\n                    kwargs = dict(on_stderr=self.on_stderr)\n                    func(*args, **kwargs)"
     }
   ]
 }
