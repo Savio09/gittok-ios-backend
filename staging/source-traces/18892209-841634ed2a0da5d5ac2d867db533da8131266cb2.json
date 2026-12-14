@@ -2,7 +2,7 @@
   "repo_id": 18892209,
   "slug": "tartley/colorama",
   "commit": "841634ed2a0da5d5ac2d867db533da8131266cb2",
-  "title": "From demo06.py to AnsiToWin32",
+  "title": "How Colorama handles color on Windows",
   "tracked": 49,
   "indexed": 23,
   "partial": false,
@@ -10,7 +10,7 @@
   "blocks": [
     {
       "title": "main",
-      "explanation": "Line 26 calls just_fix_windows_console in colorama/initialise.py.",
+      "explanation": "Before drawing a white border, the demo calls just_fix_windows_console(). Follow line 26 to see what changes.",
       "symbol": "main",
       "path": "demos/demo06.py",
       "start": 25,
@@ -19,7 +19,7 @@
     },
     {
       "title": "just_fix_windows_console",
-      "explanation": "Line 82 calls AnsiToWin32 in colorama/ansitowin32.py.",
+      "explanation": "Line 82 wraps the terminal output in AnsiToWin32. The next two lines replace Python’s standard output only if it needs conversion.",
       "symbol": "just_fix_windows_console",
       "path": "colorama/initialise.py",
       "start": 80,
@@ -28,7 +28,7 @@
     },
     {
       "title": "AnsiToWin32",
-      "explanation": "The call from just_fix_windows_console resolves to this definition on line 72.",
+      "explanation": "ANSI codes tell a terminal how to style text. For Windows consoles that need help, this class translates those codes into Windows commands.",
       "symbol": "AnsiToWin32",
       "path": "colorama/ansitowin32.py",
       "start": 72,
