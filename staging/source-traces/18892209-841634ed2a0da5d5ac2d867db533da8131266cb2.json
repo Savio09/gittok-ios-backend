@@ -16,7 +16,9 @@
         "path": "colorama/tests/ansitowin32_test.py",
         "symbol": "testWriteStripsAnsi",
         "start": 76,
-        "end": 86
+        "end": 86,
+        "call_line": 83,
+        "code": "    def testWriteStripsAnsi(self):\n        mockStdout = Mock()\n        stream = AnsiToWin32(mockStdout)\n        stream.wrapped = Mock()\n        stream.write_and_convert = Mock()\n        stream.strip = True\n\n        stream.write('abc')\n\n        self.assertFalse(stream.wrapped.write.called)\n        self.assertEqual(stream.write_and_convert.call_args, (('abc',), {}))"
       },
       "title": "Print or process?",
       "explanation": "A terminal can display color, but a log file may show stray symbols. Colorama sends text through a filter when it needs to strip or translate formatting codes.",
@@ -33,8 +35,10 @@
       "test": {
         "path": "colorama/tests/ansitowin32_test.py",
         "symbol": "testWriteAndConvertStripsAllValidAnsi",
-        "start": 123,
-        "end": 147
+        "start": 141,
+        "end": 147,
+        "call_line": 143,
+        "code": "        for datum in data:\n            stream.wrapped.write.reset_mock()\n            stream.write_and_convert( datum )\n            self.assertEqual(\n               [args[0] for args in stream.wrapped.write.call_args_list],\n               [ ('abc',), ('def',) ]\n            )"
       },
       "title": "Keep the words",
       "explanation": "A color code can sit between two words. The loop prints the text before each code, handles the code, then prints what’s left.",
@@ -64,7 +68,9 @@
         "path": "colorama/tests/ansitowin32_test.py",
         "symbol": "testCallWin32UsesLookup",
         "start": 211,
-        "end": 222
+        "end": 222,
+        "call_line": 219,
+        "code": "    def testCallWin32UsesLookup(self):\n        listener = Mock()\n        stream = AnsiToWin32(listener)\n        stream.win32_calls = {\n            1: (lambda *_, **__: listener(11),),\n            2: (lambda *_, **__: listener(22),),\n            3: (lambda *_, **__: listener(33),),\n        }\n        stream.call_win32('m', (3, 1, 99, 2))\n        self.assertEqual(\n            [a[0][0] for a in listener.call_args_list],\n            [33, 11, 22] )"
       },
       "title": "Apply a style",
       "explanation": "The letter “m” marks a style command. Colorama looks up each number in order and skips unknown values, so a later color can still work.",

@@ -20,6 +20,21 @@ func validTracePath(path string) bool {
 	return fs.ValidPath(path) && path != "." && !strings.ContainsAny(path, "\\\r\n")
 }
 
+func validTraceTest(test *apimodel.TraceTest) bool {
+	if test == nil {
+		return true
+	}
+	if !validTracePath(test.Path) || test.Symbol == "" || test.Start < 1 || test.End < test.Start {
+		return false
+	}
+	if test.Code == "" {
+		return test.CallLine == 0
+	}
+	return test.CallLine >= test.Start && test.CallLine <= test.End &&
+		test.End-test.Start <= 16 && len(test.Code) <= 2048 &&
+		strings.Count(test.Code, "\n") == test.End-test.Start
+}
+
 // Attach only after Preview's public-visibility check, including on a cache hit.
 // Trace files do not enter the preview cache or the paid generation pipeline.
 func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
@@ -52,7 +67,7 @@ func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
 			(block.FocusStart < block.Start || block.FocusEnd < block.FocusStart || block.FocusEnd > block.End) {
 			return
 		}
-		if test := block.Test; test != nil && (!validTracePath(test.Path) || test.Symbol == "" || test.Start < 1 || test.End < test.Start) {
+		if !validTraceTest(block.Test) {
 			return
 		}
 	}

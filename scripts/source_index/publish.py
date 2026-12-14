@@ -38,6 +38,20 @@ def evidence(step, node, key, next_key, index, tests):
     return result
 
 
+def test_excerpt(reference, key, target, index, lines):
+    """Keep the direct call and its surroundings, even in a long, table-driven test."""
+    line = min(e["line"] for e in index["edges"] if e["from"] == key and e["to"] == target)
+    start, end = reference["start"], reference["end"]
+    if not 1 <= start <= line <= end <= len(lines):
+        raise ValueError("test outside indexed source")
+    if end - start > 16:
+        start = max(start, line - 2)
+        end = min(end, start + 16)
+    code = "\n".join(lines[start - 1:end])
+    if code and len(code.encode()) <= 2048:
+        reference.update(start=start, end=end, call_line=line, code=code)
+
+
 def publish(state, repository, metadata_file, store, review=None):
     def read(path):
         return json.loads(path.read_bytes())
@@ -110,6 +124,15 @@ def publish(state, repository, metadata_file, store, review=None):
         start, end = step["lines"]
         next_key = resolved[i + 1][0] if i + 1 < len(resolved) else None
         details = evidence(step, node, key, next_key, index, tests)
+        if "test" in details:
+            ref = details["test"]
+            test_blob = git("cat-file", "blob", tree[ref["path"]])
+            try:
+                lines = test_blob.decode().splitlines()
+            except UnicodeDecodeError:
+                pass  # Keep a link to the original for non-UTF-8 tests.
+            else:
+                test_excerpt(ref, step["test"], key, index, lines)
         source = git("cat-file", "blob", tree[node["path"]]).decode().splitlines()
         if end > len(source):
             raise ValueError("excerpt extends beyond the source file")
@@ -137,6 +160,8 @@ def publish(state, repository, metadata_file, store, review=None):
         "unresolved_or_external": index["unresolvedOrExternal"],
         "blocks": blocks,
     }
+    if len(json.dumps(result, ensure_ascii=False).encode()) > 64 * 1024:
+        raise ValueError("trace exceeds preview limit")
     store.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=store, mode="w", delete=False) as f:
         json.dump(result, f, ensure_ascii=False)

@@ -30,8 +30,10 @@ type TraceBlock struct {
 // TraceTest points to an indexed test that directly calls the block at this revision.
 // It is a reading suggestion, not a test run.
 type TraceTest struct {
-	Symbol string `json:"symbol"`
-	Path   string `json:"path"`
-	Start  int    `json:"start"`
-	End    int    `json:"end"`
+	Symbol   string `json:"symbol"`
+	Path     string `json:"path"`
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	CallLine int    `json:"call_line,omitempty"`
+	Code     string `json:"code,omitempty"`
 }

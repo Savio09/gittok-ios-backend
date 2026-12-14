@@ -58,6 +58,22 @@ func TestContributorEvidenceBoundToExcerptAndRevision(t *testing.T) {
 	if got := attach(); got == nil || got.Blocks[0].Contribution != block.Contribution || got.Blocks[0].Test == nil || got.Blocks[0].Test.Symbol != "test_parse" {
 		t.Fatal("missing contributor evidence")
 	}
+	block.Test.Code = "def test_parse():\n    result = run()\n    assert result"
+	block.Test.CallLine = 13
+	if got := attach(); got == nil || got.Blocks[0].Test.Code != block.Test.Code {
+		t.Fatal("missing test code")
+	}
+	block.Test.CallLine = 16
+	if attach() != nil {
+		t.Fatal("test call outside excerpt")
+	}
+	block.Test.CallLine = 13
+	block.Test.Code = "only one line"
+	if attach() != nil {
+		t.Fatal("mismatched test range")
+	}
+	block.Test.Code = ""
+	block.Test.CallLine = 0
 	block.FocusEnd = 4
 	if attach() != nil {
 		t.Fatal("accepted a highlight outside the excerpt")

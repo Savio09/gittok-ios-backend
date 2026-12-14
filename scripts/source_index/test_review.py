@@ -3,7 +3,7 @@ import unittest
 
 from index_python import definition_context
 
-from publish import automatic_review, evidence
+from publish import automatic_review, evidence, test_excerpt
 from review import graph
 
 
@@ -53,6 +53,20 @@ class ContributionEvidence(unittest.TestCase):
         self.assertEqual(last["focus"], [51, 51])
         self.assertLessEqual(last["lines"][0], 51)
         self.assertGreaterEqual(last["lines"][1], 51)
+
+    def test_excerpt_includes_resolved_call_and_preserves_assertion_lines(self):
+        lines = [f"line {i}" for i in range(1, 30)]
+        index = {"edges": [dict(self.edges[-1], line=26)]}
+        ref = {"start": 1, "end": 29}
+        test_excerpt(ref, "test", "core", index, lines)
+        self.assertEqual(ref["code"], "\n".join(lines[23:]))
+        self.assertEqual((ref["start"], ref["call_line"], ref["end"]), (24, 26, 29))
+        with self.assertRaises(ValueError):
+            test_excerpt(ref, "test", "core", index, lines[:21])
+        lines[-1] = "x" * 4096
+        ref = {"start": 25, "end": 29}
+        test_excerpt(ref, "test", "core", index, lines)
+        self.assertNotIn("code", ref)
 
     def test_only_publish_highlighted_calls_and_direct_tests(self):
         index = {"blocks": self.nodes, "edges": self.edges}
