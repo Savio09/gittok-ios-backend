@@ -9,14 +9,14 @@ import sys
 import tokenize
 from pathlib import Path
 
-import jedi
-
 
 def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], timeout=20)
 
 
 def scan(root, commit):
+    import jedi
+
     if git(root, "rev-parse", "HEAD").decode().strip() != commit:
         raise ValueError("unexpected checkout revision")
     files = {}
@@ -67,6 +67,22 @@ def scan(root, commit):
     }
 
 
+def definition_context(node):
+    """Keep the author's short description and a real decision in a terminal function."""
+    context = {}
+    doc = ast.get_docstring(node)
+    if doc:
+        first = doc.strip().split("\n", 1)[0].strip()
+        if 1 <= len(first) <= 140 and first.isprintable():
+            context["purpose"] = first
+    if not isinstance(node, ast.ClassDef):
+        for statement in node.body:
+            if isinstance(statement, (ast.If, ast.For, ast.While, ast.Try, ast.Return, ast.Raise)):
+                context["decision"] = statement.lineno
+                break
+    return context
+
+
 def visit(node, owner, lines, path, root, script, blocks, calls):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         owner = f"{path}:{node.lineno}"
@@ -75,6 +91,7 @@ def visit(node, owner, lines, path, root, script, blocks, calls):
             "path": path,
             "start": node.lineno,
             "end": node.end_lineno,
+            **definition_context(node),
         }
     if isinstance(node, ast.Call) and owner:
         fn = node.func

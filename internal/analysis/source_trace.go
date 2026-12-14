@@ -16,6 +16,10 @@ import (
 // UseSourceTraces sets the operator-published artifact directory before serving.
 func (s *Service) UseSourceTraces(dir string) { s.traceDir = dir }
 
+func validTracePath(path string) bool {
+	return fs.ValidPath(path) && path != "." && !strings.ContainsAny(path, "\\\r\n")
+}
+
 // Attach only after Preview's public-visibility check, including on a cache hit.
 // Trace files do not enter the preview cache or the paid generation pipeline.
 func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
@@ -41,7 +45,14 @@ func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
 		return
 	}
 	for _, block := range trace.Blocks {
-		if !fs.ValidPath(block.Path) || strings.ContainsAny(block.Path, "\\\r\n") || block.Start <= 0 || block.End < block.Start || block.End-block.Start > 16 || strings.Count(block.Code, "\n") != block.End-block.Start || block.Code == "" || block.Symbol == "" || block.Title == "" {
+		if !validTracePath(block.Path) || block.Start <= 0 || block.End < block.Start || block.End-block.Start > 16 || strings.Count(block.Code, "\n") != block.End-block.Start || block.Code == "" || block.Symbol == "" || block.Title == "" {
+			return
+		}
+		if (block.FocusStart != 0 || block.FocusEnd != 0) &&
+			(block.FocusStart < block.Start || block.FocusEnd < block.FocusStart || block.FocusEnd > block.End) {
+			return
+		}
+		if test := block.Test; test != nil && (!validTracePath(test.Path) || test.Symbol == "" || test.Start < 1 || test.End < test.Start) {
 			return
 		}
 	}

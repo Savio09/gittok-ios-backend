@@ -1,4 +1,4 @@
-"""Publish an editor-selected path only if every step and connection is in the guest index."""
+"""Publish an indexed call path and optional contributor notes at the verified commit."""
 
 import argparse
 import hashlib
@@ -9,75 +9,33 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from review import automatic_review, graph
 
-def automatic_review(index, metadata):
-    """Prefer a CLI entry and two successive cross-file calls when available."""
-    nodes = index["blocks"]
-    outgoing = {}
-    for edge in index["edges"]:
-        caller, target = nodes[edge["from"]], nodes[edge["to"]]
-        if caller["path"] != target["path"]:
-            outgoing.setdefault(edge["from"], []).append(edge)
-    if not outgoing:
-        raise ValueError("no cross-file call resolved at this revision")
 
-    def rank(key):
-        node = nodes[key]
-        support = any(
-            part in ("tests", "test", "tools", "examples")
-            for part in Path(node["path"]).parts
-        )
-        return (
-            support,
-            node["name"] != "main",
-            not node["path"].endswith("__main__.py"),
-            key,
-        )
-
-    caller = min(outgoing, key=rank)
-    first = next(
-        (edge for edge in outgoing[caller] if edge["to"] in outgoing),
-        outgoing[caller][0],
-    )
-    edges = [first]
-    for edge in outgoing.get(first["to"], []):
-        if nodes[edge["to"]]["path"] != nodes[caller]["path"]:
-            edges.append(edge)
-            break
-    steps = []
-    for edge in edges:
-        node = nodes[edge["from"]]
-        target = nodes[edge["to"]]
-        line = edge["line"]
-        steps.append(
-            {
-                "path": node["path"],
-                "symbol": node["name"],
-                "definition": node["start"],
-                "title": node["name"],
-                "explanation": f"Line {line} calls {target['name']} in {target['path']}.",
-                "lines": [max(node["start"], line - 2), min(node["end"], line + 2)],
-            }
-        )
-    last = nodes[edges[-1]["to"]]
-    preceding = nodes[edges[-1]["from"]]
-    steps.append(
-        {
-            "path": last["path"],
-            "symbol": last["name"],
-            "definition": last["start"],
-            "title": last["name"],
-            "explanation": f"The call from {preceding['name']} resolves to this definition on line {last['start']}.",
-            "lines": [last["start"], min(last["end"], last["start"] + 7)],
-        }
-    )
-    return {
-        "repo_id": metadata["id"],
-        "slug": metadata["full_name"],
-        "commit": index["commit"],
-        "title": f"From {Path(nodes[caller]['path']).name} to {last['name']}",
-        "steps": steps,
-    }
+def evidence(step, node, key, next_key, index, tests):
+    start, end = step["lines"]
+    if not node["start"] <= start <= end <= node["end"] or end - start > 16:
+        raise ValueError("excerpt outside indexed definition")
+    lo, hi = step.get("focus", [start, end])
+    if not start <= lo <= hi <= end:
+        raise ValueError("highlight outside cited excerpt")
+    if next_key and not any(
+        edge["from"] == key and edge["to"] == next_key and lo <= edge["line"] <= hi
+        for edge in index["edges"]
+    ):
+        raise ValueError("no resolved call in the highlighted lines")
+    result = {}
+    if "focus" in step:
+        result.update(focus_start=lo, focus_end=hi)
+    if "contribution" in step:
+        result["contribution"] = step["contribution"]
+    if "test" in step:
+        if step["test"] not in tests.get(key, ()):
+            raise ValueError("test does not call the cited definition")
+        test = index["blocks"][step["test"]]
+        result["test"] = dict(path=test["path"], symbol=test["name"],
+                              start=test["start"], end=test["end"])
+    return result
 
 
 def publish(state, repository, metadata_file, store, review=None):
@@ -100,33 +58,21 @@ def publish(state, repository, metadata_file, store, review=None):
         or receipt["version"] != index["version"]
     ):
         raise ValueError("guest index does not match the completed Azure attempt")
-    plan = read(review) if review else automatic_review(index, metadata)
-    if metadata["private"] or (metadata["id"], metadata["full_name"]) != (
-        plan["repo_id"],
-        plan["slug"],
-    ):
+    if metadata["private"]:
         raise ValueError("public repository identity mismatch")
-    commit = plan["commit"]
+    commit = index["commit"]
     if (
-        index["commit"] != commit
-        or receipt["commit"] != commit
+        receipt["commit"] != commit
         or not re.fullmatch("[0-9a-f]{40}", commit)
     ):
         raise ValueError("source revision mismatch")
-    if (
-        not 2 <= len(plan["steps"]) <= 10
-        or not isinstance(plan["repo_id"], int)
-        or plan["repo_id"] <= 0
-    ):
-        raise ValueError("invalid walkthrough")
-
     def git(*args):
         return subprocess.check_output(
             ["git", "-C", str(repository), *args], timeout=15
         )
 
     origin = git("remote", "get-url", "origin").decode().strip().removesuffix(".git")
-    if origin.lower() != ("https://github.com/" + plan["slug"]).lower():
+    if origin.lower() != ("https://github.com/" + metadata["full_name"]).lower():
         raise ValueError("checkout origin differs from reviewed repository")
     tree = {
         os.fsdecode(path): meta.split()[2].decode()
@@ -136,6 +82,18 @@ def publish(state, repository, metadata_file, store, review=None):
     }
     if tree != {name: entry["blob"] for name, entry in index["files"].items()}:
         raise ValueError("index does not cover this commit tree")
+    plan = read(review) if review else automatic_review(index, metadata)
+    if (metadata["id"], metadata["full_name"], commit) != (
+        plan["repo_id"], plan["slug"], plan["commit"]
+    ):
+        raise ValueError("review does not match the indexed public revision")
+    if (
+        not 2 <= len(plan["steps"]) <= 10
+        or type(plan["repo_id"]) is not int
+        or plan["repo_id"] <= 0
+    ):
+        raise ValueError("invalid walkthrough")
+    _, _, tests = graph(index)
     resolved = []
     for step in plan["steps"]:
         matches = [
@@ -150,18 +108,14 @@ def publish(state, repository, metadata_file, store, review=None):
     blocks = []
     for i, ((key, node), step) in enumerate(zip(resolved, plan["steps"])):
         start, end = step["lines"]
-        if not node["start"] <= start <= end <= node["end"] or end - start > 16:
-            raise ValueError("excerpt outside indexed definition")
-        if i + 1 < len(resolved) and not any(
-            e["from"] == key
-            and e["to"] == resolved[i + 1][0]
-            and start <= e["line"] <= end
-            for e in index["edges"]
-        ):
-            raise ValueError("no resolved call in the cited lines")
+        next_key = resolved[i + 1][0] if i + 1 < len(resolved) else None
+        details = evidence(step, node, key, next_key, index, tests)
         source = git("cat-file", "blob", tree[node["path"]]).decode().splitlines()
+        if end > len(source):
+            raise ValueError("excerpt extends beyond the source file")
         blocks.append(
             {
+                **details,
                 "title": step["title"],
                 "explanation": step["explanation"],
                 "symbol": node["name"],

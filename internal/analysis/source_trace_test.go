@@ -33,3 +33,38 @@ func TestSourceTraceRequiresMatchingPublicPreviewAndRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestContributorEvidenceBoundToExcerptAndRevision(t *testing.T) {
+	s := &Service{traceDir: t.TempDir()}
+	commit := strings.Repeat("b", 40)
+	block := apimodel.TraceBlock{
+		Title: "Process", Symbol: "run", Path: "pkg/lib.py", Start: 2, End: 3, Code: "def run():\n    return parse()",
+		FocusStart: 3, FocusEnd: 3, Contribution: "Try an empty record.",
+		Test: &apimodel.TraceTest{Path: "tests/test_lib.py", Symbol: "test_parse", Start: 12, End: 14},
+	}
+	attach := func() *apimodel.SourceTrace {
+		trace := apimodel.SourceTrace{RepoID: 42, Slug: "o/r", Commit: commit, Title: "Read a record", Tracked: 4, Indexed: 2, Blocks: []apimodel.TraceBlock{block, block}}
+		payload, err := json.Marshal(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.traceDir, "42-"+commit+".json"), payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := apimodel.RepoPreview{GitHubID: 42, Slug: "o/r"}
+		s.attachTrace(&p, commit)
+		return p.SourceTrace
+	}
+	if got := attach(); got == nil || got.Blocks[0].Contribution != block.Contribution || got.Blocks[0].Test == nil || got.Blocks[0].Test.Symbol != "test_parse" {
+		t.Fatal("missing contributor evidence")
+	}
+	block.FocusEnd = 4
+	if attach() != nil {
+		t.Fatal("accepted a highlight outside the excerpt")
+	}
+	block.FocusEnd = 3
+	block.Test.Path = "../unrelated.py"
+	if attach() != nil {
+		t.Fatal("accepted a test outside the repository")
+	}
+}
