@@ -54,14 +54,13 @@ var lowCategories = map[string]bool{
 }
 
 type ranker struct {
-	primary     string          // the deciding component of a resolved verdict
-	hasPrimary  bool            // only a resolved verdict names a primary
-	peers       map[string]bool // an abstention's candidates, ranked as equals
-	premises    map[string]bool // witness keys of the primary basis
-	imports     map[string][]crawler.Import
-	anyPrimary  bool // some product-bearing fact lies outside supporting paths
-	secondaries bool // a secondary component declares dependencies
-	mainReadme  bool // some README lies outside supporting paths
+	primary    string          // the deciding component of a resolved verdict
+	hasPrimary bool            // only a resolved verdict names a primary
+	peers      map[string]bool // an abstention's candidates, ranked as equals
+	premises   map[string]bool // witness keys of the primary basis
+	imports    map[string][]crawler.Import
+	anyPrimary bool // some product-bearing fact lies outside supporting paths
+	mainReadme bool // some README lies outside supporting paths
 }
 
 func witnessKey(w crawler.Witness) string {
@@ -121,11 +120,6 @@ func newRanker(cls crawler.Classification, facts []crawler.Fact, imports []crawl
 		}
 		if f.Kind == crawler.FactReadme && !crawler.SupportingPath(f.Witness.Path) {
 			r.mainReadme = true
-		}
-	}
-	for _, f := range facts {
-		if f.Kind == crawler.FactDependency && r.role(f) == tierSecondary {
-			r.secondaries = true
 		}
 	}
 	return r

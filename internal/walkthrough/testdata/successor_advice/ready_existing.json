@@ -1,0 +1,1 @@
+{"version":1,"owner":"owner","name":"project","expected_github_id":42,"decision":"refused","reason":"use_existing","predecessor":{"id":"00000000000000000000000000000007","durable_state":"ready","durable_reason":"","github_id":42,"retry_until":"2026-11-17T00:00:00.000Z","availability":{"state":"unverified","reason":"artifact_not_checked"}}}

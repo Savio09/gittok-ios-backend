@@ -13,17 +13,25 @@ func TestMetadataPresenceAndPublicVisibility(t *testing.T) {
 		public          bool
 		hasStars        bool
 		nullDescription bool
+		invalidPrivacy  bool
 	}{
-		{`{"private":false,"stargazers_count":0,"description":null}`, true, true, true},
-		{`{"description":""}`, false, false, false},
-		{`{"private":true,"stargazers_count":12}`, false, true, false},
-		{`{"private":null}`, false, false, false},
-		{`{"private":false,"visibility":"internal"}`, false, false, false},
+		{`{"private":false,"stargazers_count":0,"description":null}`, true, true, true, false},
+		{`{"description":""}`, false, false, false, true},
+		{`{"private":false,"description":""}`, true, false, false, false},
+		{`{"private":true,"stargazers_count":12}`, false, true, false, false},
+		{`{"private":null}`, false, false, false, true},
+		{`{"private":false,"visibility":"internal"}`, false, false, false, true},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
 			defer srv.Close()
 			r, err := New("", WithBaseURL(srv.URL)).GetRepo(context.Background(), "o", "r")
+			if tc.invalidPrivacy {
+				if err == nil || r.Metadata != nil || r.Public {
+					t.Fatal("malformed privacy became trusted metadata")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

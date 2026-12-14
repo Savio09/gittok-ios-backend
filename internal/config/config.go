@@ -11,20 +11,16 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 )
 
 // Config holds the validated runtime configuration for the GitTok backend.
 type Config struct {
 	// Port is the TCP port the HTTP server listens on.
 	Port int
-	// GitHubToken authenticates requests to the GitHub API. It is required:
-	// without it the backend cannot ingest repositories, and GitHub's
-	// unauthenticated rate limit is too low to be useful.
-	GitHubToken string
 	// PublicToken (GITHUB_PUBLIC_TOKEN) is the optional, separate credential
-	// for public repository previews: a classic personal access token with no
-	// OAuth scopes. Empty selects explicit anonymous mode. It is never the
-	// feed's GitHubToken.
+	// for public discovery, search and previews: a classic personal access token
+	// with no OAuth scopes. Empty selects explicit anonymous mode.
 	PublicToken string
 	// PreviewCacheTTL (PREVIEW_CACHE_TTL, a Go duration) bounds how long a
 	// stored preview is served. PreviewCacheDir (PREVIEW_CACHE_DIR) names the
@@ -34,6 +30,7 @@ type Config struct {
 	// AnalysisLimits bounds each repository acquisition and local inspection.
 	AnalysisLimits analysis.Limits
 	Walkthrough    Walkthrough
+	Auth           auth.Config
 }
 
 const (
@@ -48,12 +45,6 @@ const (
 func Load() (Config, error) {
 	cfg := Config{Port: defaultPort}
 
-	token := os.Getenv("GITHUB_TOKEN")
-	if token == "" {
-		return Config{}, fmt.Errorf("GITHUB_TOKEN is required but not set")
-	}
-	cfg.GitHubToken = token
-
 	if raw := os.Getenv("PORT"); raw != "" {
 		port, err := strconv.Atoi(raw)
 		if err != nil {
@@ -66,7 +57,7 @@ func Load() (Config, error) {
 	}
 
 	cfg.PublicToken = os.Getenv("GITHUB_PUBLIC_TOKEN")
-	if cfg.PublicToken != "" && cfg.PublicToken == cfg.GitHubToken {
+	if cfg.PublicToken != "" && cfg.PublicToken == os.Getenv("GITHUB_TOKEN") {
 		return Config{}, fmt.Errorf("GITHUB_PUBLIC_TOKEN must be a separate credential from GITHUB_TOKEN")
 	}
 	cfg.PreviewCacheTTL = defaultPreviewCacheTTL
@@ -114,6 +105,16 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if _, err := cfg.ValidatedPreviewCacheDir(); err != nil {
+		return Config{}, err
+	}
 
+	cfg.Auth, err = loadAuth()
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.Walkthrough.Mode != WalkthroughDisabled && !cfg.Auth.Enabled() {
+		return Config{}, fmt.Errorf("walkthrough generation requires CLERK_ISSUER or WALKTHROUGH_OPERATOR_TOKEN")
+	}
 	return cfg, nil
 }

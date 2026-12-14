@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/crawler"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
@@ -59,5 +60,22 @@ func TestRenderPackShowsClassificationAndLimitations(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("rendered pack missing %q", want)
 		}
+	}
+}
+
+func TestPackPreservesPinnedRevisionAndCoverage(t *testing.T) {
+	repo := githubclient.Repo{Owner: "o", Name: "r", ID: 12}
+	files := githubclient.FetchedContents{Files: []githubclient.FileContent{{Path: "dir/a b.go", Content: "package x\n", Size: 10}}}
+	sha := strings.Repeat("a", 40)
+	p := packProvenance{Revision: crawler.Revision{Ref: sha, Resolved: true}, CapturedAt: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), Outcome: "partial", Limitations: []string{"file budget reached"}}
+	got := renderPack(repo, githubclient.FileTree{}, []string{"dir/a b.go"}, files, crawler.Classification{}, p)
+	for _, want := range []string{sha, "2026-11-10T00:00:00Z", "https://github.com/o/r/blob/" + sha + "/dir/a%20b.go", "file budget reached", "partial"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("pack missing %q", want)
+		}
+	}
+	legacy := renderPack(repo, githubclient.FileTree{}, nil, files, crawler.Classification{})
+	if strings.Contains(legacy, "/blob/") || !strings.Contains(legacy, "Revision unavailable") {
+		t.Fatal("unresolved source was given fabricated provenance")
 	}
 }

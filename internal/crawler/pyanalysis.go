@@ -109,6 +109,21 @@ func pyDistName(spec string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+// completeRequirementContent discards a clipped final logical line. A valid
+// token at EOF can still be a prefix of the original name or specification.
+// Join continuations first so a complete physical line cannot publish part of
+// an unfinished logical declaration. Fully read files need no final newline.
+func completeRequirementContent(content string, complete bool) string {
+	if complete {
+		return content
+	}
+	content = strings.ReplaceAll(strings.ReplaceAll(content, "\\\r\n", ""), "\\\n", "")
+	if end := strings.LastIndexByte(content, '\n'); end >= 0 {
+		return content[:end+1]
+	}
+	return ""
+}
+
 // parseRequirements reads a requirements.txt within a bounded, documented
 // subset: one PEP 508 requirement per line, with extras, version specifiers,
 // environment markers and direct "name @ url" references. Comments, blank lines
@@ -126,18 +141,21 @@ func parseRequirements(content string) (specs, unsupported []string) {
 			continue
 		}
 		fields := strings.Fields(line)
+		_, _, include := requirementInclude(line)
 		switch opt := fields[0]; {
-		case opt == "-r" || opt == "--requirement" || opt == "-c" || opt == "--constraint" ||
-			strings.HasPrefix(opt, "--requirement=") || strings.HasPrefix(opt, "--constraint="):
+		case include:
 			unsupported = append(unsupported, "includes \""+line+"\", which was not followed")
 			continue
-		case opt == "-e" || opt == "--editable":
-			if len(fields) > 1 && fields[1] != "." {
+		case opt == "-e" || opt == "--editable" || strings.HasPrefix(opt, "--editable=") || strings.HasPrefix(opt, "-e") && !strings.HasPrefix(opt, "--"):
+			if line != "-e ." && line != "--editable ." && line != "-e." && line != "--editable=." {
 				unsupported = append(unsupported, "declares the editable requirement \""+line+"\", which was not resolved")
 			}
 			continue
 		case strings.HasPrefix(opt, "-"):
-			continue // index, hash and other options declare no requirement
+			if !harmlessRequirementOption(fields) {
+				unsupported = append(unsupported, "declares unsupported or unconsumed option tokens \""+line+"\"; dependency effects were not evaluated")
+			}
+			continue
 		}
 		if strings.Contains(line, "://") && !isDirectReference(line) {
 			unsupported = append(unsupported, "declares the URL or VCS requirement \""+line+"\", whose distribution name was not resolved")

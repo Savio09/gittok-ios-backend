@@ -143,7 +143,7 @@ func TestRevisionPairPreservesBudgetFailureAndReleasesOnlyUnusedReservation(t *t
 				t.Fatal(err)
 			}
 			e := &Engine{ledger: ledger}
-			_, _, err := e.reserveRevisionPair("refused-pair", 0, tc.first, tc.second)
+			_, _, err := reserveTestRevisionPair(e, "refused-pair", 0, tc.first, tc.second)
 			if !errors.Is(err, generation.ErrBudgetExceeded) || !errors.Is(err, ErrProviderUnavailable) {
 				t.Fatal("pair erased the spending limit", err)
 			}

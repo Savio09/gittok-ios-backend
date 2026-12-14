@@ -7,7 +7,7 @@
 //
 // Usage:
 //
-//	GITHUB_TOKEN=... go run ./cmd/evidencepack            # the curated set
+//	GITHUB_PUBLIC_TOKEN=... go run ./cmd/evidencepack            # the curated set
 //	go run ./cmd/evidencepack owner/repo [owner/repo ...] # specific repos
 //
 // A token is optional but recommended; without one GitHub's anonymous rate
@@ -16,7 +16,9 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,12 +28,19 @@ import (
 	pipeline "github.com/Savio09/gittok-ios-backend/internal/analysis"
 	"github.com/Savio09/gittok-ios-backend/internal/crawler"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
+	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
 
-const outDir = "docs/gold-standard/evidence"
+var outDir string
 
 func main() {
-	repos := os.Args[1:]
+	flag.StringVar(&outDir, "out", "", "external directory for evidence packs (required)")
+	flag.Parse()
+	if outDir == "" {
+		fmt.Fprintln(os.Stderr, "evidencepack: -out requires an explicit output directory")
+		os.Exit(2)
+	}
+	repos := flag.Args()
 	if len(repos) == 0 {
 		repos = []string{
 			"excalidraw/excalidraw",
@@ -41,8 +50,19 @@ func main() {
 		}
 	}
 
-	client := githubclient.New(os.Getenv("GITHUB_TOKEN"))
-	ctx := context.Background()
+	client, err := githubclient.NewPublic(os.Getenv("GITHUB_PUBLIC_TOKEN"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "evidencepack: public credential configuration rejected")
+		os.Exit(1)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = client.VerifyCredential(ctx)
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "evidencepack: public credential verification failed")
+		os.Exit(1)
+	}
+	ctx = context.Background()
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, "mkdir:", err)
@@ -71,7 +91,7 @@ func main() {
 
 func splitSlug(s string) (owner, name string, ok bool) {
 	parts := strings.SplitN(strings.TrimSpace(s), "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if len(parts) != 2 || !preview.ValidIdentity(parts[0], parts[1]) {
 		return "", "", false
 	}
 	return parts[0], parts[1], true
@@ -81,7 +101,11 @@ func splitSlug(s string) (owner, name string, ok bool) {
 type analysis = pipeline.Result
 
 func analyze(ctx context.Context, c *githubclient.Client, owner, name string) (analysis, error) {
-	return pipeline.NewService(c).Acquire(ctx, owner, name)
+	service, err := pipeline.NewPublicServiceFromClient(c)
+	if err != nil {
+		return analysis{}, err
+	}
+	return service.Acquire(ctx, owner, name)
 }
 
 func buildPack(ctx context.Context, c *githubclient.Client, owner, name string) error {
@@ -89,7 +113,7 @@ func buildPack(ctx context.Context, c *githubclient.Client, owner, name string) 
 	if err != nil {
 		return err
 	}
-	md := renderPack(a.Repo, a.Tree, a.Requested, a.Fetched, a.Classification)
+	md := renderPack(a.Repo, a.Tree, a.Requested, a.Fetched, a.Classification, packProvenance{Revision: a.Inspection.Revision, CapturedAt: a.CapturedAt, Outcome: a.Outcome.String(), Limitations: a.Limitations})
 	path := filepath.Join(outDir, owner+"__"+name+".md")
 	return os.WriteFile(path, []byte(md), 0o644)
 }
@@ -108,15 +132,39 @@ func keyFilePaths(entries []githubclient.TreeEntry) []string {
 	return paths
 }
 
+type packProvenance struct {
+	Revision    crawler.Revision
+	CapturedAt  time.Time
+	Outcome     string
+	Limitations []string
+}
+
 func renderPack(
 	repo githubclient.Repo,
 	tree githubclient.FileTree,
 	requested []string,
 	fetched githubclient.FetchedContents,
 	class crawler.Classification,
+	provenance ...packProvenance,
 ) string {
 	var b strings.Builder
-
+	var captured packProvenance
+	if len(provenance) > 0 {
+		captured = provenance[0]
+	}
+	sourceURL := func(file string) string {
+		if !captured.Revision.Resolved || !githubclient.ValidCommitID(captured.Revision.Ref) || !preview.ValidIdentity(repo.Owner, repo.Name) {
+			return ""
+		}
+		parts := strings.Split(file, "/")
+		for i, p := range parts {
+			if p == "" || p == "." || p == ".." {
+				return ""
+			}
+			parts[i] = url.PathEscape(p)
+		}
+		return "https://github.com/" + url.PathEscape(repo.Owner) + "/" + url.PathEscape(repo.Name) + "/blob/" + captured.Revision.Ref + "/" + strings.Join(parts, "/")
+	}
 	title := repo.FullName
 	if title == "" {
 		title = repo.Owner + "/" + repo.Name
@@ -127,6 +175,21 @@ func renderPack(
 	b.WriteString("Write the preview against this, citing the files below.\n\n")
 	fmt.Fprintf(&b, "_Generated %s via `cmd/evidencepack`._\n\n", time.Now().UTC().Format("2006-01-02"))
 
+	if captured.Revision.Resolved && githubclient.ValidCommitID(captured.Revision.Ref) {
+		fmt.Fprintf(&b, "- **Pinned source commit:** `%s`\n", captured.Revision.Ref)
+	} else {
+		b.WriteString("- **Revision unavailable:** file provenance cannot be treated as a pinned reference.\n")
+	}
+	if !captured.CapturedAt.IsZero() {
+		fmt.Fprintf(&b, "- **Acquired at:** %s\n", captured.CapturedAt.UTC().Format(time.RFC3339))
+	}
+	if captured.Outcome != "" {
+		fmt.Fprintf(&b, "- **Acquisition outcome:** %s\n", captured.Outcome)
+	}
+	for _, limit := range captured.Limitations {
+		fmt.Fprintf(&b, "- **Acquisition limitation:** %s\n", limit)
+	}
+	b.WriteString("\nMetadata below was observed at acquisition; it is not commit-pinned source.\n\n")
 	// Identity / metadata.
 	b.WriteString("## Metadata\n\n")
 	fmt.Fprintf(&b, "- **Full name:** %s\n", title)
@@ -163,6 +226,9 @@ func renderPack(
 			fmt.Fprintf(&b, " _(truncated; original %d bytes)_", f.Size)
 		}
 		b.WriteString("\n\n")
+		if link := sourceURL(f.Path); link != "" {
+			fmt.Fprintf(&b, "[Pinned source](%s)\n\n", link)
+		}
 		b.WriteString("```")
 		b.WriteString(fenceLang(f.Path))
 		b.WriteString("\n")
@@ -184,7 +250,11 @@ func renderPack(
 	// Evidence index — the SOURCE INDEX the preview cites against.
 	b.WriteString("## Source index (cite against these)\n\n")
 	for _, f := range fetched.Files {
-		fmt.Fprintf(&b, "- `%s`\n", f.Path)
+		if link := sourceURL(f.Path); link != "" {
+			fmt.Fprintf(&b, "- `%s` — [pinned source](%s)\n", f.Path, link)
+		} else {
+			fmt.Fprintf(&b, "- `%s` — revision unavailable\n", f.Path)
+		}
 	}
 	b.WriteString("\n")
 

@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // The journal stores receipts, not generated content or source. It is bounded
@@ -16,6 +18,7 @@ import (
 // lost journal; a lost receipt can never authorize replay of its old calls.
 type journalRecord struct {
 	ID        string    `json:"id"`
+	OwnerID   string    `json:"owner_id,omitempty"`
 	State     string    `json:"state"`
 	Identity  Identity  `json:"identity"`
 	Created   time.Time `json:"created"`
@@ -81,7 +84,7 @@ func openJobJournal(path string, max int) (*jobJournal, map[string]*jobRecord, e
 	dec := json.NewDecoder(io.LimitReader(file, (1<<20)+1))
 	dec.DisallowUnknownFields()
 	var snapshot journalSnapshot
-	if err := dec.Decode(&snapshot); err != nil || snapshot.Version != 1 || len(snapshot.Records) > max {
+	if err := dec.Decode(&snapshot); err != nil || (snapshot.Version != 1 && snapshot.Version != 2) || len(snapshot.Records) > max {
 		j.close()
 		return fail()
 	}
@@ -94,11 +97,11 @@ func openJobJournal(path string, max int) (*jobJournal, map[string]*jobRecord, e
 		_, idErr := hex.DecodeString(record.ID)
 		i := record.Identity
 		validIdentity := i.RepoID > 0 && ownerPattern.MatchString(i.Owner) && repoPattern.MatchString(i.Name) && i.Name != "." && i.Name != ".." && commitPattern.MatchString(i.Commit)
-		if len(record.ID) != 32 || idErr != nil || !validIdentity || record.Created.IsZero() || records[record.ID] != nil || (!activeState(record.State) && record.State != "ready" && record.State != "failed" && record.State != "interrupted" && record.State != "cancelled" && record.State != "unavailable") {
+		if len(record.OwnerID) > 512 || strings.IndexFunc(record.OwnerID, unicode.IsControl) >= 0 || len(record.ID) != 32 || idErr != nil || !validIdentity || record.Created.IsZero() || records[record.ID] != nil || (!activeState(record.State) && record.State != "ready" && record.State != "failed" && record.State != "interrupted" && record.State != "cancelled" && record.State != "unavailable") {
 			j.close()
 			return fail()
 		}
-		records[record.ID] = &jobRecord{Job: Job{ID: record.ID, State: record.State}, Identity: record.Identity, Created: record.Created, Completed: record.Completed}
+		records[record.ID] = &jobRecord{Job: Job{ID: record.ID, State: record.State}, Identity: record.Identity, OwnerID: record.OwnerID, Created: record.Created, Completed: record.Completed}
 	}
 	return j, records, nil
 }
@@ -123,9 +126,9 @@ func (j *jobJournal) save(records map[string]*jobRecord) error {
 	if j.lock == nil || len(records) > j.max {
 		return ErrJobUnavailable
 	}
-	snapshot := journalSnapshot{Version: 1, Records: make([]journalRecord, 0, len(records))}
+	snapshot := journalSnapshot{Version: 2, Records: make([]journalRecord, 0, len(records))}
 	for _, r := range records {
-		snapshot.Records = append(snapshot.Records, journalRecord{ID: r.ID, State: r.State, Identity: r.Identity, Created: r.Created, Completed: r.Completed})
+		snapshot.Records = append(snapshot.Records, journalRecord{ID: r.ID, State: r.State, Identity: r.Identity, OwnerID: r.OwnerID, Created: r.Created, Completed: r.Completed})
 	}
 	data, err := json.Marshal(snapshot)
 	if err != nil || len(data) > 1<<20 {

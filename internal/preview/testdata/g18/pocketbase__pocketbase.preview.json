@@ -226,6 +226,29 @@
     },
     {
       "kind": "decision",
+      "title": "Contribution documents",
+      "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+      "claims": [
+        {
+          "label": "Contribution document",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "3-6",
+            "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/CONTRIBUTING.md#L3-L6"
+          },
+          "excerpt": "\u003e [!IMPORTANT]\n\u003e Due to recent LLM spam, PRs are temporary disabled and only existing collaborators can open a PR.\n\u003e If you stumble on a problem that you want to fix, please consider instead opening an issue or discussion with link to your fork _(if not obvious - LLM contributions are not welcome)_.\n\u003e This status may change in the future in case GitHub finally decide to do something about the constant spam, or when I find time to move the project somewhere else.",
+          "explanation": "The inspected document \"CONTRIBUTING.md\" states: \"\u003e [!IMPORTANT]\\n\u003e Due to recent LLM spam, PRs are temporary disabled and only existing collaborators can open a PR.\\n\u003e If you stumble on a problem that you want to fix, please consider instead opening an issue or discussion with link to your fork _(if not obvious - LLM contributions are not welcome)_.\\n\u003e This status may change in the future in case GitHub finally decide to do something about the constant spam, or when I find time to move the project somewhere else.\".",
+          "supports": "An attributed passage from this document at the cited revision.",
+          "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
       "title": "Coverage notes",
       "body": "The project type could not be confirmed from the inspected files.\nLower-priority declarations are not shown.",
       "evidence_mode": "not_executed"

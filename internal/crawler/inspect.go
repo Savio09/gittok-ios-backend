@@ -23,16 +23,18 @@ const (
 // inspIndex is a path-keyed view of an Inspection. Building it once keeps every
 // read-state question O(1) and keeps the original Inspection untouched.
 type inspIndex struct {
-	ctx           context.Context
-	scope         TreeScope
-	paths         []string // the listing, original order and case
-	listed        map[string]bool
-	files         map[string]SourceFile
-	unavail       map[string]string // path -> reason
-	manifestCache map[string]parsedManifest
-	locationCache map[string]map[string][2]int
-	goCache       map[string]goFile
-	serverSpans   map[string]map[[2]int]bool
+	ctx                       context.Context
+	scope                     TreeScope
+	paths                     []string // the listing, original order and case
+	listed                    map[string]bool
+	files                     map[string]SourceFile
+	unavail                   map[string]string // path -> reason
+	manifestCache             map[string]parsedManifest
+	requirementSources        map[string]bool
+	requirementSourcesIndexed bool
+	locationCache             map[string]map[string][2]int
+	goCache                   map[string]goFile
+	serverSpans               map[string]map[[2]int]bool
 }
 
 func (st *inspIndex) goFile(p string) goFile {

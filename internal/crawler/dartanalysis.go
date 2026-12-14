@@ -24,10 +24,10 @@ func pubspecFlutterTable(content string) string {
 	if err := yaml.Unmarshal([]byte(content), &p); err != nil {
 		return ""
 	}
-	if _, ok := p.Dependencies["flutter"]; ok {
+	if flutterSDK(p.Dependencies["flutter"]) {
 		return "dependencies"
 	}
-	if _, ok := p.DevDependencies["flutter"]; ok {
+	if flutterSDK(p.DevDependencies["flutter"]) {
 		return "dev_dependencies"
 	}
 	return ""
@@ -36,3 +36,23 @@ func pubspecFlutterTable(content string) string {
 // pubspecUsesFlutter reports whether a pubspec.yaml declares a Flutter SDK
 // dependency in either table.
 func pubspecUsesFlutter(content string) bool { return pubspecFlutterTable(content) != "" }
+
+// SDK sources are explicit maps; a hosted/path dependency named flutter is not
+// a declaration of the Flutter SDK. https://dart.dev/tools/pub/dependencies#sdk
+func flutterSDK(value any) bool {
+	declaration, ok := value.(map[string]any)
+	if !ok || declaration["sdk"] != "flutter" {
+		return false
+	}
+	for key := range declaration {
+		if key != "sdk" && key != "version" {
+			return false
+		}
+	}
+	return true
+}
+
+func pubspecParsed(content string) bool {
+	var p pubspec
+	return yaml.Unmarshal([]byte(content), &p) == nil
+}

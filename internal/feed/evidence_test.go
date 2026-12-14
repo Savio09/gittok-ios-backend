@@ -7,19 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
-	"github.com/Savio09/gittok-ios-backend/internal/selection"
 )
 
-// Exercise the actual HTTP feed path using recorded public metadata, including
+// Exercise the current public-discovery HTTP path using recorded metadata, including
 // its intentionally coarse role heuristic. Rack's Ruby language must not be
 // presented as direct evidence that this library is a backend service.
 func TestEvidenceHTTPFeedFromCapturedMetadata(t *testing.T) {
-	slugs := []selection.Slug{{Owner: "charmbracelet", Name: "glow"}, {Owner: "rack", Name: "rack"}}
-	fetcher := &fakeFetcher{repos: map[string]githubclient.Repo{}}
+	slugs := []struct{ Owner, Name string }{{Owner: "charmbracelet", Name: "glow"}, {Owner: "rack", Name: "rack"}}
+	fetcher := &searchFake{result: githubclient.RepositorySearch{TotalCount: 2}}
 	for _, slug := range slugs {
 		b, err := os.ReadFile(filepath.Join("..", "analysis", "testdata", "g17", slug.Owner+"__"+slug.Name+".json"))
 		if err != nil {
@@ -31,9 +29,13 @@ func TestEvidenceHTTPFeedFromCapturedMetadata(t *testing.T) {
 		if err := json.Unmarshal(b, &capture); err != nil {
 			t.Fatal(err)
 		}
-		fetcher.repos[slug.Name] = capture.Repo
+		// Captured metadata predates the public-search contract: identity and
+		// visibility are supplied explicitly for this HTTP mapping fixture.
+		capture.Repo.ID = int64(len(fetcher.result.Repos) + 1)
+		capture.Repo.Public = true
+		fetcher.result.Repos = append(fetcher.result.Repos, capture.Repo)
 	}
-	svc := NewService(fetcher, slugs, time.Minute)
+	svc := testDiscovery(fetcher)
 	rec := httptest.NewRecorder()
 	svc.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/feed", nil))
 	if rec.Code != http.StatusOK {

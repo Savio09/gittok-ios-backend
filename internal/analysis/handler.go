@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
@@ -47,6 +48,12 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		if err != nil {
+			var scheduled *githubclient.ScheduleError
+			if errors.As(err, &scheduled) {
+				w.Header().Set("Retry-After", strconv.Itoa(scheduled.RetrySeconds()))
+				fail(503, "GitHub temporarily unavailable")
+				return
+			}
 			switch {
 			case errors.Is(err, githubclient.ErrNotFound):
 				fail(404, "repository unavailable")

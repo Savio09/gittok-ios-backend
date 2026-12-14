@@ -93,6 +93,29 @@
     },
     {
       "kind": "decision",
+      "title": "Contribution documents",
+      "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+      "claims": [
+        {
+          "label": "Contribution document",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "3-6",
+            "url": "https://github.com/rack/rack/blob/da90464e3fa93e3cb49dc2d4ede798e6c6b70b4f/CONTRIBUTING.md#L3-L6"
+          },
+          "excerpt": "Rack is work of [hundreds of\ncontributors](https://github.com/rack/rack/graphs/contributors). You're\nencouraged to submit [pull requests](https://github.com/rack/rack/pulls) and\n[propose features and discuss issues](https://github.com/rack/rack/issues).",
+          "explanation": "The inspected document \"CONTRIBUTING.md\" states: \"Rack is work of [hundreds of\\ncontributors](https://github.com/rack/rack/graphs/contributors). You're\\nencouraged to submit [pull requests](https://github.com/rack/rack/pulls) and\\n[propose features and discuss issues](https://github.com/rack/rack/issues).\".",
+          "supports": "An attributed passage from this document at the cited revision.",
+          "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
       "title": "Coverage notes",
       "body": "The project type could not be confirmed from the inspected files.",
       "evidence_mode": "not_executed"

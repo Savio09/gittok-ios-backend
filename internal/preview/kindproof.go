@@ -192,6 +192,8 @@ func premise(in Input, o crawler.Observation) (string, []apimodel.Source, string
 			phrase = strconv.Quote(w.Path) + " declares package " + strconv.Quote(w.Quote)
 		case "go.server-call":
 			phrase = strconv.Quote(w.Path) + " calls a net/http server entry point"
+		case "vite.library-config":
+			phrase = strconv.Quote(w.Path) + " declares a static Vite library build entry"
 		case "dockerfile.expose":
 			phrase = strconv.Quote(w.Path) + " contains an EXPOSE instruction"
 		default:
@@ -207,11 +209,12 @@ func premise(in Input, o crawler.Observation) (string, []apimodel.Source, string
 }
 
 var listingGloss = map[string]string{
-	"supporting-path":  "which lies under an example, documentation or tooling directory",
-	"entry.index-html": "a web app entry page",
-	"entry.src-app":    "an app root component",
-	"entry.src-main":   "an app bootstrap file",
-	"entry.app-config": "a web app build configuration",
+	"flutter.app-entry": "a conventional Flutter application entry",
+	"supporting-path":   "which lies under an example, documentation or tooling directory",
+	"entry.index-html":  "a web app entry page",
+	"entry.src-app":     "an app root component",
+	"entry.src-main":    "an app bootstrap file",
+	"entry.app-config":  "a web app build configuration",
 }
 
 func listingPremise(in Input, w crawler.Witness) (string, []apimodel.Source, string, bool) {

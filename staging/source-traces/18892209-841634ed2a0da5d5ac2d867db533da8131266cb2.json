@@ -1,0 +1,84 @@
+{
+  "repo_id": 18892209,
+  "slug": "tartley/colorama",
+  "commit": "841634ed2a0da5d5ac2d867db533da8131266cb2",
+  "title": "How Colorama turns codes into color",
+  "tracked": 49,
+  "indexed": 23,
+  "partial": false,
+  "unresolved_or_external": 381,
+  "blocks": [
+    {
+      "focus_start": 176,
+      "focus_end": 177,
+      "contribution": "Compare the two paths with stripping on and off. Which one should a log file use?",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testWriteStripsAnsi",
+        "start": 76,
+        "end": 86,
+        "call_line": 83,
+        "code": "    def testWriteStripsAnsi(self):\n        mockStdout = Mock()\n        stream = AnsiToWin32(mockStdout)\n        stream.wrapped = Mock()\n        stream.write_and_convert = Mock()\n        stream.strip = True\n\n        stream.write('abc')\n\n        self.assertFalse(stream.wrapped.write.called)\n        self.assertEqual(stream.write_and_convert.call_args, (('abc',), {}))"
+      },
+      "title": "Print or process?",
+      "explanation": "A terminal can display color, but a log file may show stray symbols. Colorama sends text through a filter when it needs to strip or translate formatting codes.",
+      "symbol": "write",
+      "path": "colorama/ansitowin32.py",
+      "start": 175,
+      "end": 182,
+      "code": "    def write(self, text):\n        if self.strip or self.convert:\n            self.write_and_convert(text)\n        else:\n            self.wrapped.write(text)\n            self.wrapped.flush()\n        if self.autoreset:\n            self.reset_all()"
+    },
+    {
+      "focus_start": 202,
+      "focus_end": 204,
+      "contribution": "Try two color codes in a row. Check that the text on both sides still appears exactly once.",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testWriteAndConvertStripsAllValidAnsi",
+        "start": 141,
+        "end": 147,
+        "call_line": 143,
+        "code": "        for datum in data:\n            stream.wrapped.write.reset_mock()\n            stream.write_and_convert( datum )\n            self.assertEqual(\n               [args[0] for args in stream.wrapped.write.call_args_list],\n               [ ('abc',), ('def',) ]\n            )"
+      },
+      "title": "Keep the words",
+      "explanation": "A color code can sit between two words. The loop prints the text before each code, handles the code, then prints what’s left.",
+      "symbol": "write_and_convert",
+      "path": "colorama/ansitowin32.py",
+      "start": 198,
+      "end": 205,
+      "code": "        cursor = 0\n        text = self.convert_osc(text)\n        for match in self.ANSI_CSI_RE.finditer(text):\n            start, end = match.span()\n            self.write_plain_text(text, cursor, start)\n            self.convert_ansi(*match.groups())\n            cursor = end\n        self.write_plain_text(text, cursor, len(text))"
+    },
+    {
+      "focus_start": 215,
+      "focus_end": 217,
+      "contribution": "Try the same message in both modes. Check that only one calls the Windows console.",
+      "title": "When to translate",
+      "explanation": "Only conversion mode sends commands to Windows. With stripping alone, the words pass through without changing the console color.",
+      "symbol": "convert_ansi",
+      "path": "colorama/ansitowin32.py",
+      "start": 214,
+      "end": 217,
+      "code": "    def convert_ansi(self, paramstring, command):\n        if self.convert:\n            params = self.extract_params(command, paramstring)\n            self.call_win32(command, params)"
+    },
+    {
+      "focus_start": 241,
+      "focus_end": 246,
+      "contribution": "The test puts an unknown code (99) between valid ones. What should happen if it comes first?",
+      "test": {
+        "path": "colorama/tests/ansitowin32_test.py",
+        "symbol": "testCallWin32UsesLookup",
+        "start": 211,
+        "end": 222,
+        "call_line": 219,
+        "code": "    def testCallWin32UsesLookup(self):\n        listener = Mock()\n        stream = AnsiToWin32(listener)\n        stream.win32_calls = {\n            1: (lambda *_, **__: listener(11),),\n            2: (lambda *_, **__: listener(22),),\n            3: (lambda *_, **__: listener(33),),\n        }\n        stream.call_win32('m', (3, 1, 99, 2))\n        self.assertEqual(\n            [a[0][0] for a in listener.call_args_list],\n            [33, 11, 22] )"
+      },
+      "title": "Apply a style",
+      "explanation": "The letter “m” marks a style command. Colorama looks up each number in order and skips unknown values, so a later color can still work.",
+      "symbol": "call_win32",
+      "path": "colorama/ansitowin32.py",
+      "start": 238,
+      "end": 246,
+      "code": "    def call_win32(self, command, params):\n        if command == 'm':\n            for param in params:\n                if param in self.win32_calls:\n                    func_args = self.win32_calls[param]\n                    func = func_args[0]\n                    args = func_args[1:]\n                    kwargs = dict(on_stderr=self.on_stderr)\n                    func(*args, **kwargs)"
+    }
+  ]
+}

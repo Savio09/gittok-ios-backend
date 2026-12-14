@@ -1,0 +1,212 @@
+{
+  "id": "owner/project",
+  "github_id": 12,
+  "owner": "owner",
+  "name": "project",
+  "slug": "owner/project",
+  "kind": "frontend",
+  "kind_evidence_status": "inferred",
+  "evidence_mode": "not_executed",
+  "language": "TypeScript",
+  "description": "A source description",
+  "github_url": "https://github.com/owner/project",
+  "license": "MIT",
+  "metrics": [
+    {
+      "key": "stars",
+      "label": "stars",
+      "value": "42",
+      "source": {
+        "kind": "metadata",
+        "ref": "stargazers_count",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    },
+    {
+      "key": "license",
+      "label": "license",
+      "value": "MIT",
+      "source": {
+        "kind": "metadata",
+        "ref": "license.spdx_id",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    },
+    {
+      "key": "last_push",
+      "label": "last push reported by GitHub",
+      "value": "2020-01-02T03:04:05Z",
+      "source": {
+        "kind": "metadata",
+        "ref": "pushed_at",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    }
+  ],
+  "sections": [
+    {
+      "kind": "idea",
+      "title": "Repository descriptions",
+      "claims": [
+        {
+          "label": "Why this is a frontend",
+          "source": {
+            "kind": "file",
+            "ref": "package.json",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+          },
+          "additional_sources": [
+            {
+              "kind": "api",
+              "ref": "index.html",
+              "url": "https://api.github.com/repos/owner/project/git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1"
+            }
+          ],
+          "excerpt": "\"react\":\"19\"",
+          "explanation": "Classified as a frontend from the inspected files: \"package.json\" declares \"dependencies → react\" as \"19\"; the file tree lists \"index.html\", a web app entry page.",
+          "supports": "GitTok's classification of this repository from the cited premises.",
+          "limit": "An inference from a bounded inspection; the code was not run, and files outside the inspection could change it.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        },
+        {
+          "label": "README passage",
+          "source": {
+            "kind": "file",
+            "ref": "README.md",
+            "lines": "3-3",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/README.md#L3-L3"
+          },
+          "excerpt": "Transforms input in a browser.",
+          "explanation": "\"README.md\" states: \"Transforms input in a browser.\".",
+          "supports": "An attributed documentation passage in the repository root.",
+          "limit": "Repository documentation is an author statement; its described behavior was not verified.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        },
+        {
+          "label": "GitHub description",
+          "source": {
+            "kind": "metadata",
+            "ref": "description",
+            "url": "https://api.github.com/repos/owner/project"
+          },
+          "explanation": "The repository's GitHub description states: \"A source description\".",
+          "supports": "The value reported by GitHub for this repository.",
+          "limit": "Captured 2026-11-01T12:00:00Z. Provider metadata is mutable and does not verify implementation or runtime behavior.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "stack",
+      "title": "Declared stack",
+      "claims": [
+        {
+          "label": "Declares react",
+          "source": {
+            "kind": "file",
+            "ref": "package.json",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+          },
+          "excerpt": "\"react\":\"19\"",
+          "explanation": "\"package.json\" declares \"react\" in \"dependencies\" with declared specification \"19\".",
+          "supports": "A dependency declaration in the repository root.",
+          "limit": "A declaration does not prove installation, runtime use or repository-wide architecture.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        },
+        {
+          "label": "GitHub primary language",
+          "source": {
+            "kind": "metadata",
+            "ref": "language",
+            "url": "https://api.github.com/repos/owner/project"
+          },
+          "explanation": "GitHub reports language as \"TypeScript\".",
+          "supports": "The value reported by GitHub for this repository.",
+          "limit": "Captured 2026-11-01T12:00:00Z. Provider metadata is mutable and does not verify implementation or runtime behavior.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "setup",
+      "title": "Declared commands",
+      "claims": [
+        {
+          "label": "Declares command dev",
+          "source": {
+            "kind": "file",
+            "ref": "package.json",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+          },
+          "excerpt": "\"dev\":\"vite\"",
+          "explanation": "\"package.json\" declares field \"scripts → dev\" as \"vite\".",
+          "supports": "A static command declaration in the repository root.",
+          "limit": "The command was not executed; success and required environment were not verified.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        },
+        {
+          "label": "Declares command test",
+          "source": {
+            "kind": "file",
+            "ref": "package.json",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+          },
+          "excerpt": "\"test\":\"vitest\"",
+          "explanation": "\"package.json\" declares field \"scripts → test\" as \"vitest\".",
+          "supports": "A static command declaration in the repository root.",
+          "limit": "The command was not executed; success and required environment were not verified.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
+      "title": "Contribution documents",
+      "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+      "claims": [
+        {
+          "label": "Contribution document",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "3-3",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L3-L3"
+          },
+          "excerpt": "Read the tests.",
+          "explanation": "The inspected document \"CONTRIBUTING.md\" states: \"Read the tests.\".",
+          "supports": "An attributed passage from this document at the cited revision.",
+          "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
+      "title": "Coverage notes",
+      "body": "Some files could not be read in full, so details may be missing.",
+      "evidence_mode": "not_executed"
+    }
+  ]
+}

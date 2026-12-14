@@ -143,6 +143,12 @@
     },
     {
       "kind": "decision",
+      "title": "Contribution documents",
+      "body": "Contribution guidance is unavailable in the inspected sources.",
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "decision",
       "title": "Coverage notes",
       "body": "Some files could not be read in full, so details may be missing.\nThis preview covers part of a large repository.\nThe project type could not be confirmed from the inspected files.",
       "evidence_mode": "not_executed"

@@ -35,6 +35,15 @@ var (
 // that a quoted source entails a statement or that a relationship is directed
 // correctly. Accept requires independent whole-story and statement review.
 func ValidateDraft(bundle Bundle, draft Draft) error {
+	if err := validateDraftShape(bundle, draft); err != nil {
+		return err
+	}
+	_, err := renderDraftSections(bundle, draft)
+	return err
+}
+
+// validateDraftShape bounds caller-owned inputs before copying or rendering.
+func validateDraftShape(bundle Bundle, draft Draft) error {
 	files, err := validateBundle(bundle)
 	if err != nil {
 		return err

@@ -28,7 +28,7 @@ func openTestCache(t *testing.T, dir string, l CacheLimits, clock *fakeClock) *P
 }
 
 func samplePreview(name string) apimodel.RepoPreview {
-	return apimodel.RepoPreview{ID: "o/" + name, Owner: "o", Name: name, Kind: apimodel.KindCLI, Description: "public description"}
+	return apimodel.RepoPreview{ID: "o/" + name, Slug: "o/" + name, Owner: "o", Name: name, Kind: apimodel.KindCLI, Description: "public description"}
 }
 
 func key(id int64, name string) CacheKey { return CacheKey{RepoID: id, Owner: "o", Name: name} }

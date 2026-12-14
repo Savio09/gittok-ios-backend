@@ -1,0 +1,386 @@
+{
+  "source_context": {
+    "scope": "story_sources",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "captured_at": "2026-11-01T12:00:00Z",
+    "metadata_observed_at": "2026-11-01T11:59:59Z",
+    "sections": [
+      {
+        "kind": "idea",
+        "title": "Repository descriptions",
+        "claims": [
+          {
+            "label": "README passage",
+            "source": {
+              "kind": "file",
+              "ref": "README.md",
+              "lines": "3-3",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/README.md#L3-L3"
+            },
+            "excerpt": "Transforms input in a browser.",
+            "explanation": "\"README.md\" states: \"Transforms input in a browser.\".",
+            "supports": "An attributed documentation passage in the repository root.",
+            "limit": "Repository documentation is an author statement; its described behavior was not verified.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          },
+          {
+            "label": "GitHub description",
+            "source": {
+              "kind": "metadata",
+              "ref": "description",
+              "url": "https://api.github.com/repos/owner/project"
+            },
+            "explanation": "The repository's GitHub description states: \"A source description\".",
+            "supports": "The value reported by GitHub for this repository.",
+            "limit": "Captured 2026-11-01T12:00:00Z. Provider metadata is mutable and does not verify implementation or runtime behavior.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          }
+        ],
+        "evidence_mode": "not_executed"
+      },
+      {
+        "kind": "stack",
+        "title": "Declared stack",
+        "claims": [
+          {
+            "label": "Declares react",
+            "source": {
+              "kind": "file",
+              "ref": "package.json",
+              "lines": "1-1",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+            },
+            "excerpt": "\"react\":\"19\"",
+            "explanation": "\"package.json\" declares \"react\" in \"dependencies\" with declared specification \"19\".",
+            "supports": "A dependency declaration in the repository root.",
+            "limit": "A declaration does not prove installation, runtime use or repository-wide architecture.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          },
+          {
+            "label": "GitHub primary language",
+            "source": {
+              "kind": "metadata",
+              "ref": "language",
+              "url": "https://api.github.com/repos/owner/project"
+            },
+            "explanation": "GitHub reports language as \"TypeScript\".",
+            "supports": "The value reported by GitHub for this repository.",
+            "limit": "Captured 2026-11-01T12:00:00Z. Provider metadata is mutable and does not verify implementation or runtime behavior.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          }
+        ],
+        "evidence_mode": "not_executed"
+      },
+      {
+        "kind": "setup",
+        "title": "Declared commands",
+        "claims": [
+          {
+            "label": "Declares command dev",
+            "source": {
+              "kind": "file",
+              "ref": "package.json",
+              "lines": "1-1",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+            },
+            "excerpt": "\"dev\":\"vite\"",
+            "explanation": "\"package.json\" declares field \"scripts → dev\" as \"vite\".",
+            "supports": "A static command declaration in the repository root.",
+            "limit": "The command was not executed; success and required environment were not verified.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          },
+          {
+            "label": "Declares command test",
+            "source": {
+              "kind": "file",
+              "ref": "package.json",
+              "lines": "1-1",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/package.json#L1-L1"
+            },
+            "excerpt": "\"test\":\"vitest\"",
+            "explanation": "\"package.json\" declares field \"scripts → test\" as \"vitest\".",
+            "supports": "A static command declaration in the repository root.",
+            "limit": "The command was not executed; success and required environment were not verified.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          }
+        ],
+        "evidence_mode": "not_executed"
+      },
+      {
+        "kind": "decision",
+        "title": "Contribution documents",
+        "body": "The linked documents are source evidence. Their guidance and applicability have not been verified.",
+        "claims": [
+          {
+            "label": "Contribution document",
+            "source": {
+              "kind": "file",
+              "ref": "CONTRIBUTING.md",
+              "lines": "3-3",
+              "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L3-L3"
+            },
+            "excerpt": "Read the tests.",
+            "explanation": "The inspected document \"CONTRIBUTING.md\" states: \"Read the tests.\".",
+            "supports": "An attributed passage from this document at the cited revision.",
+            "limit": "Its instructions were not executed or verified; this document's path does not establish repository-wide applicability.",
+            "evidence_status": "supported",
+            "confidence": "confident"
+          }
+        ],
+        "evidence_mode": "not_executed"
+      },
+      {
+        "kind": "decision",
+        "title": "Coverage notes",
+        "body": "The project type could not be confirmed from the inspected files. Context is limited to the sources inspected for this walkthrough.",
+        "evidence_mode": "not_executed"
+      }
+    ]
+  },
+  "presentation": "walkthrough",
+  "id": "owner/project",
+  "github_id": 12,
+  "owner": "owner",
+  "name": "project",
+  "slug": "owner/project",
+  "kind": "other",
+  "kind_evidence_status": "unknown",
+  "evidence_mode": "not_executed",
+  "language": "TypeScript",
+  "description": "Fixture purpose",
+  "github_url": "https://github.com/owner/project",
+  "license": "MIT",
+  "metrics": [
+    {
+      "key": "stars",
+      "label": "stars",
+      "value": "42",
+      "source": {
+        "kind": "metadata",
+        "ref": "stargazers_count",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    },
+    {
+      "key": "license",
+      "label": "license",
+      "value": "MIT",
+      "source": {
+        "kind": "metadata",
+        "ref": "license.spdx_id",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    },
+    {
+      "key": "last_push",
+      "label": "last push reported by GitHub",
+      "value": "2020-01-02T03:04:05Z",
+      "source": {
+        "kind": "metadata",
+        "ref": "pushed_at",
+        "url": "https://api.github.com/repos/owner/project"
+      },
+      "confidence": "confident",
+      "evidence_status": "supported"
+    }
+  ],
+  "sections": [
+    {
+      "id": "scene-v1-9ac39b1532e8f0a98b9266f6c683af80e23eff4b0019ff7bb8c5e85838502d0b",
+      "kind": "idea",
+      "title": "What it does",
+      "body": "Fixture purpose",
+      "claims": [
+        {
+          "id": "statement-v1-8473e3bcdf9a6e286485b51f975294dd10e1f3f4e272c930d92d9f606b74f082",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture purpose",
+            "lines": [
+              "Fixture purpose"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Purpose",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture purpose",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-f57abab215d9d97f8280081b319ca16cb94e83fca6c161a787f1175311a893f7",
+            "claim_id": "statement-v1-8473e3bcdf9a6e286485b51f975294dd10e1f3f4e272c930d92d9f606b74f082"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    },
+    {
+      "id": "scene-v1-e01be1c24cdb34705e385d6ad21464994338cdd42956717baf0d25f90af85876",
+      "kind": "how",
+      "title": "How it works",
+      "body": "Fixture action\n\nFixture mechanism\n\nFixture result",
+      "claims": [
+        {
+          "id": "statement-v1-3af2d1ccdab0f4eaa6383f044d9ef923543467f79d8094ba423e80dc64c7c110",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture action",
+            "lines": [
+              "Fixture action"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Input",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture action",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        },
+        {
+          "id": "statement-v1-671a73747ceed232e08892a8cafd12887c2ec2e17916874f355be7531f169947",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture mechanism",
+            "lines": [
+              "Fixture mechanism"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Mechanism",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture mechanism",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        },
+        {
+          "id": "statement-v1-b47fe5414ab4f3c97b3b8f8f711026acf5d7750d04f5fec20dbd5894664fcd0c",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture result",
+            "lines": [
+              "Fixture result"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Result",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture result",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-2029bdbc4852864fc899f6f215c197a200be78e282aa716904e0f57929471fab",
+            "claim_id": "statement-v1-3af2d1ccdab0f4eaa6383f044d9ef923543467f79d8094ba423e80dc64c7c110"
+          },
+          {
+            "id": "beat-v1-71fe4c9abacf2dba6d3f83ab74a7cb58b678ad7a7da2d647b72eae46e10d3930",
+            "claim_id": "statement-v1-671a73747ceed232e08892a8cafd12887c2ec2e17916874f355be7531f169947"
+          },
+          {
+            "id": "beat-v1-b02258612962987813a0024b38a820b6f7bb51a3302e7a3b4eae9d953b03e9f8",
+            "claim_id": "statement-v1-b47fe5414ab4f3c97b3b8f8f711026acf5d7750d04f5fec20dbd5894664fcd0c"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    },
+    {
+      "id": "scene-v1-673757d88117fb06bd48bd91507a81f1109eae1f6d6023f02409a260e624a6a7",
+      "kind": "handoff",
+      "title": "Where to look next",
+      "body": "Fixture handoff",
+      "claims": [
+        {
+          "id": "statement-v1-91b13025dc28c46f23cd62d6e1edc52735d08805ea819485a636d37d63fcdef0",
+          "visual": {
+            "kind": "concept",
+            "title": "Fixture handoff",
+            "lines": [
+              "Fixture handoff"
+            ],
+            "focus": 0,
+            "cue": "Fixture"
+          },
+          "label": "Next step",
+          "source": {
+            "kind": "file",
+            "ref": "CONTRIBUTING.md",
+            "lines": "1-1",
+            "url": "https://github.com/owner/project/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/CONTRIBUTING.md#L1-L1"
+          },
+          "excerpt": "# Contributing",
+          "explanation": "Source-based interpretation checked against the cited passages.",
+          "supports": "Fixture handoff",
+          "limit": "Source interpretation only; execution was not observed.",
+          "evidence_status": "inferred",
+          "confidence": "uncertain"
+        }
+      ],
+      "storyboard": {
+        "version": 1,
+        "beats": [
+          {
+            "id": "beat-v1-1af8989bee0f6144e22fc2d00f87f137350eae102a0d1000088af0174b5dc592",
+            "claim_id": "statement-v1-91b13025dc28c46f23cd62d6e1edc52735d08805ea819485a636d37d63fcdef0"
+          }
+        ]
+      },
+      "evidence_mode": "not_executed"
+    }
+  ]
+}

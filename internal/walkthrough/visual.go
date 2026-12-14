@@ -11,39 +11,35 @@ import (
 // Production generation requires a complete film. Legacy Accept deliberately
 // keeps its earlier non-visual acceptance contract for stored/source previews.
 func validateGeneratedDraft(bundle Bundle, draft Draft) error {
-	if err := ValidateDraft(bundle, draft); err != nil {
-		return err
+	_, err := renderGeneratedDraft(bundle, draft)
+	return err
+}
+
+// renderGeneratedDraft validates production requirements and returns the shared
+// mechanical rendering once for pre-review publication-size checks.
+func renderGeneratedDraft(bundle Bundle, draft Draft) ([]apimodel.Section, error) {
+	if err := validateDraftShape(bundle, draft); err != nil {
+		return nil, err
 	}
 	statements := make(map[string]Statement, len(draft.Statements))
 	for _, statement := range draft.Statements {
 		statements[statement.ID] = statement
 	}
-	files := make(map[string]EvidenceFile, len(bundle.Files))
-	for _, file := range bundle.Files {
-		files[file.ID] = file
-	}
-	seenClaims := make(map[string]bool)
 	handoff := false
 	for _, scene := range draft.Scenes {
 		for _, id := range scene.StatementIDs {
 			statement := statements[id]
 			if statement.Visual == nil {
-				return errors.New("walkthrough: generated visual required")
+				return nil, errors.New("walkthrough: generated visual required")
 			}
-			// Check publication identity, not writer IDs: distinct draft statements
-			// with identical accepted content would collide in the native film too.
-			claimID := renderClaim(bundle.Identity, statement, files).ID
-			if seenClaims[claimID] {
-				return errors.New("walkthrough: duplicate visual claim")
-			}
-			seenClaims[claimID] = true
 			handoff = handoff || scene.Role == "handoff" && statement.Kind == "handoff"
 		}
 	}
 	if !handoff {
-		return errors.New("walkthrough: generated handoff required")
+		return nil, errors.New("walkthrough: generated handoff required")
 	}
-	return nil
+	// Shared rendering also checks publication-ID uniqueness across scenes.
+	return renderDraftSections(bundle, draft)
 }
 
 func copyVisual(visual *apimodel.StoryVisual) *apimodel.StoryVisual {

@@ -283,10 +283,7 @@ func TestJobsFailedVisibilityFencesConcurrentReadyResponse(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
-	g.mu.Lock()
-	g.entered = entered
-	g.release = release
-	g.mu.Unlock()
+	s.visibility = &delayedVisibilityDelivery{visibilityChecker: s.visibility, entered: entered, release: release}
 	result := make(chan Job, 1)
 	go func() { j, _ := s.Get(context.Background(), first.ID); result <- j }()
 	select {

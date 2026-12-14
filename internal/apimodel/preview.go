@@ -1,5 +1,7 @@
 package apimodel
 
+import "time"
+
 // RepoKind is the normalized shape of a repository, so the app can badge it and
 // choose a layout. The GitHub API and the designs use looser labels ("Web app",
 // "Backend service"); the backend maps them onto this small set.
@@ -157,11 +159,35 @@ type Section struct {
 	EvidenceMode EvidenceMode `json:"evidence_mode,omitempty"`
 }
 
+// SourceContextScope describes the evidence selection behind deterministic
+// context. Completing a bounded read never means the whole repository was read.
+type SourceContextScope string
+
+const (
+	SourceScopeSelected SourceContextScope = "selected_source"
+	SourceScopeStory    SourceContextScope = "story_sources"
+	SourceScopeMetadata SourceContextScope = "metadata_only"
+)
+
+// SourceContext keeps source-derived facts separate from accepted narrative
+// scenes. Absent observation times remain absent rather than being refreshed.
+type SourceContext struct {
+	Scope              SourceContextScope `json:"scope"`
+	Commit             string             `json:"commit,omitempty"`
+	CapturedAt         *time.Time         `json:"captured_at,omitempty"`
+	MetadataObservedAt *time.Time         `json:"metadata_observed_at,omitempty"`
+	Sections           []Section          `json:"sections"`
+}
+
 // RepoPreview is everything the app needs to show one repository. The top-level
 // fields render the card face (identity, one-liner, media, fit, metrics,
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
+	Recording     *Recording     `json:"recording,omitempty"`
+	IndexRevision string         `json:"index_revision,omitempty"`
+	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
+	SourceContext *SourceContext `json:"source_context,omitempty"`
 	// Presentation marks an accepted story separately from a source report.
 	Presentation string   `json:"presentation,omitempty"`
 	ID           string   `json:"id"`

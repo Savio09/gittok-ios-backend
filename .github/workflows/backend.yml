@@ -1,0 +1,161 @@
+name: Backend checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ios_ref:
+        description: iOS ref for coordinated contract validation
+        required: false
+        default: main
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  static-walkthrough:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: taniarascia/mvc
+          ref: b4d5992a03efeaaac0d49bfe71d63ed3e0b85555
+          path: .reviewed/mvc
+          persist-credentials: false
+      - name: Install the pinned Linux capture encoder
+        timeout-minutes: 3
+        run: |
+          python3 -m pip --isolated install --no-deps --only-binary=:all: --require-hashes \
+            --retries 2 --timeout 20 --target "$RUNNER_TEMP/encoder" -r /dev/stdin <<'REQUIREMENTS'
+          imageio-ffmpeg==0.8.2 --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1
+          REQUIREMENTS
+          sudo install -m 0755 "$RUNNER_TEMP/encoder/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v9.0.2" /usr/bin/ffmpeg
+          /usr/bin/ffmpeg -version
+      - name: Rehearse the reviewed to-do interaction offline
+        id: rehearsal
+        run: |
+          bash scripts/static_capture/rehearse.sh .reviewed/mvc "$RUNNER_TEMP/todo-rehearsal" \
+            2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
+      - name: Keep diagnostics for failed recordings
+        if: failure() && steps.rehearsal.outcome == 'failure'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rehearsal-diagnostics
+          path: |
+            ${{ runner.temp }}/rehearsal.log
+            ${{ runner.temp }}/todo-rehearsal/http.json
+          retention-days: 7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: todo-rehearsal
+          path: ${{ runner.temp }}/todo-rehearsal/
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Full commit pins; https://docs.github.com/en/actions/reference/security/secure-use
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify offline application behavior
+        id: checks
+        run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/backend-checks.log"
+      - name: Install pinned security tools
+        id: tools
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+      - name: Check reachable dependency vulnerabilities
+        id: vulnerabilities
+        run: govulncheck ./... 2>&1 | tee "$RUNNER_TEMP/backend-vulnerabilities.log"
+      - name: Check source history for secrets
+        id: secrets
+        run: gitleaks git --redact --no-banner --log-opts=HEAD 2>&1 | tee "$RUNNER_TEMP/backend-secrets.log"
+      - name: Record outcomes including skipped checks
+        if: always()
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+          TOOLS: ${{ steps.tools.outcome }}
+          VULNERABILITIES: ${{ steps.vulnerabilities.outcome }}
+          SECRETS: ${{ steps.secrets.outcome }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          Path(os.environ['RUNNER_TEMP'], 'backend-status.json').write_text(
+              json.dumps({k: os.environ[k] for k in ('CHECKS', 'TOOLS', 'VULNERABILITIES', 'SECRETS')}, indent=2))
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: backend-check-results
+          path: |
+            ${{ runner.temp }}/backend-*.log
+            ${{ runner.temp }}/backend-status.json
+          retention-days: 7
+  client-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Resolve companion revision for the contract check
+        id: peer
+        env:
+          REQUESTED: ${{ inputs.ios_ref }}
+          PR_BRANCH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
+          REPOSITORY: Savio09/gittok-ui-ios
+        run: |
+          ref=${REQUESTED:-main}
+          if [[ -z "$REQUESTED" && -n "$PR_BRANCH" ]]; then
+            match=$(git ls-remote --heads "https://github.com/$REPOSITORY.git" "refs/heads/$PR_BRANCH")
+            if [[ -n "$match" ]]; then
+              read -r ref _ <<< "$match"
+            fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Companion repository $REPOSITORY at $ref"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Savio09/gittok-ui-ios
+          ref: ${{ steps.peer.outputs.ref }}
+          path: .contract/ios
+          persist-credentials: false
+      - name: Compare candidate output to selected client fixtures
+        id: contract
+        run: |
+          git -C .contract/ios rev-parse HEAD > "$RUNNER_TEMP/backend-contract-revision.log"
+          python3 scripts/check-ios-contract.py --ios .contract/ios 2>&1 | tee "$RUNNER_TEMP/backend-contract.log"
+      - name: Record contract result
+        if: always()
+        env:
+          CONTRACT: ${{ steps.contract.outcome }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          Path(os.environ['RUNNER_TEMP'], 'backend-contract-status.json').write_text(json.dumps({'contract': os.environ['CONTRACT']}))
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: backend-client-contract
+          path: ${{ runner.temp }}/backend-contract*
+          retention-days: 7

@@ -37,14 +37,19 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	}
 	workCtx, cancel, budget, deadline := s.workContext(ctx)
 	defer cancel()
-	repo, err := s.metadata(workCtx, owner, name)
+	repo, observedAt, err := s.metadata(workCtx, owner, name)
 	if err != nil {
 		return apimodel.RepoPreview{}, err
 	}
 	key := CacheKey{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name}
 	cacheable := s.cache != nil && repo.ID > 0
 	if cacheable {
-		if p, ok := s.cache.Get(key); ok {
+		p, ok := s.cachedPreview(key)
+		s.observeCacheLookup(requestCacheLookup, ok)
+		if err := ctx.Err(); err != nil {
+			return apimodel.RepoPreview{}, err
+		}
+		if ok {
 			return p, nil
 		}
 	}
@@ -53,18 +58,24 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	}
 	var commit string
 	var captured time.Time
+	var source SourceSnapshot
 	run := func(ctx context.Context) (apimodel.RepoPreview, bool, error) {
 		// A previous leader may have stored this identity's result after this
 		// caller's lookup missed: serve it as the hit it is, without restoring
 		// it (its provenance and expiry stay those of the original capture).
 		if cacheable {
-			if p, ok := s.cache.Get(key); ok {
+			p, ok := s.cachedPreview(key)
+			s.observeCacheLookup(workCacheLookup, ok)
+			if err := ctx.Err(); err != nil {
+				return apimodel.RepoPreview{}, false, err
+			}
+			if ok {
 				return p, false, nil
 			}
 		}
 		bounded, stop := context.WithDeadline(ctx, deadline)
 		defer stop()
-		a, err := s.acquireFrom(ctx, budget.Context(bounded), repo, owner, name)
+		a, err := s.acquireFrom(ctx, budget.Context(bounded), repo, observedAt, owner, name)
 		if err != nil {
 			return apimodel.RepoPreview{}, false, err
 		}
@@ -73,9 +84,15 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 			return apimodel.RepoPreview{}, false, err
 		}
 		commit, captured = a.Inspection.Revision.Ref, a.CapturedAt
+		source, _ = a.SourceSnapshot()
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
-	store := func(p apimodel.RepoPreview) { s.cache.Put(key, commit, captured, p) }
+	store := func(p apimodel.RepoPreview) {
+		p.Recording = nil
+		p.SourceTrace = nil
+		p.IndexRevision = ""
+		s.cache.putWithSource(key, commit, captured, p, source)
+	}
 	if s.flights != nil {
 		return s.flights.do(ctx, key, run, store)
 	}
@@ -96,9 +113,30 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		bounded, cancel = context.WithDeadline(ctx, a.deadline)
 		defer cancel()
 	}
-	p := preview.BuildContext(bounded, preview.Input{Repo: a.Repo, Inspection: a.Inspection, CapturedAt: a.CapturedAt, Coverage: a.Coverage, Limitations: a.Limitations})
+	p := preview.BuildContext(bounded, preview.Input{Repo: a.Repo, Inspection: a.Inspection, CapturedAt: a.CapturedAt, MetadataObservedAt: a.MetadataObservedAt, Coverage: a.Coverage, Limitations: a.Limitations})
 	if err := ctx.Err(); err != nil {
 		return apimodel.RepoPreview{}, err
 	}
+	if a.Inspection.Revision.Resolved {
+		s.attachEvidence(&p, a.Inspection.Revision.Ref)
+	}
 	return p, nil
+}
+
+// CachedSource performs an exact, cache-only evidence lookup. It neither checks
+// current visibility nor authorizes publication; callers must retain that gate.
+// A miss never acquires source, renews quotas, or extends the stored expiry.
+func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 string) (SourceSnapshot, bool) {
+	if !s.publicOnly || s.cache == nil {
+		return SourceSnapshot{}, false
+	}
+	return s.cache.source(SourceIdentity{RepoID: repoID, Owner: owner, Name: name, Commit: commit}, policySHA256)
+}
+
+func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
+	p, commit, ok := s.cache.getWithRevision(key)
+	if ok {
+		s.attachEvidence(&p, commit)
+	}
+	return p, ok
 }

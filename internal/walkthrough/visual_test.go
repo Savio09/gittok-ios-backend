@@ -199,8 +199,8 @@ func TestVisualClaimsAreUniqueAcrossTheWholeFilm(t *testing.T) {
 				r.Decisions = append(r.Decisions, walkthrough.Decision{StatementID: id, Accepted: true, Reason: "Same supported source statement."})
 			}
 			d.Scenes = append(d.Scenes, walkthrough.Scene{ID: "repeated-purpose", Role: "purpose", StatementIDs: []string{id}})
-			if err := walkthrough.ValidateDraft(b, d); err != nil {
-				t.Fatalf("control must reach publication: %v", err)
+			if err := walkthrough.ValidateDraft(b, d); err == nil {
+				t.Fatal("duplicate visual claim passed pre-review rendering")
 			}
 			a, err := walkthrough.Accept(b, d, r)
 			if err == nil || a.ID() != "" || len(a.Sections()) != 0 {

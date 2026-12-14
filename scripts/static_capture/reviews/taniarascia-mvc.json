@@ -1,0 +1,15 @@
+{
+  "recipe": "static-web-v1",
+  "owner": "taniarascia",
+  "name": "mvc",
+  "repo_id": 199115298,
+  "commit": "b4d5992a03efeaaac0d49bfe71d63ed3e0b85555",
+  "entry": "index.html",
+  "runtime": "offline-browser",
+  "assets": {
+    "LICENSE": "81f623ab5e6e610c0f9e12560cc76f02b90a27c023e11733ab15f39787777b14",
+    "index.html": "b2c7fec39e2a8ae4f2837e146e20babd7de8dd8c22397490d5322ce3c3093f29",
+    "script.min.js": "ac2f06dbcf880f79e22dff8a0de662ed91cb433df66ce540611ca63d453e1854",
+    "style.css": "4be56b74f9dfde7d5eeea3d33d8472a4767602f76ee564b23913c2f0d8f48fbd"
+  }
+}

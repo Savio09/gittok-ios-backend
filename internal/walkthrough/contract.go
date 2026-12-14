@@ -37,6 +37,7 @@ type Bundle struct {
 	Limitations []string       `json:"limitations"`
 	Complete    bool           `json:"complete"`
 	CapturedAt  time.Time      `json:"captured_at"`
+	provenance  *sourceProvenance
 }
 
 // Citation binds an exact quote to inclusive, one-based retained file lines.
@@ -89,11 +90,13 @@ type Review struct {
 }
 
 // Accepted can only be populated by Accept. Its zero value renders no story.
-// It contains no caller-owned slices or unreferenced draft statements.
+// It contains no caller-owned slices. Only referenced statements are rendered;
+// the private capsule retains the exact original inputs for gated restoration.
 type Accepted struct {
 	id       string
 	identity Identity
 	sections []apimodel.Section
+	capsule  *acceptanceCapsule
 }
 
 func (a Accepted) ID() string { return a.id }

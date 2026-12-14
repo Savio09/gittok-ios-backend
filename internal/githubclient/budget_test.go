@@ -166,7 +166,7 @@ func TestBudgetedTLSRequestsUseFreshHTTP1Connections(t *testing.T) {
 			t.Errorf("protocol=%s: transport retries can bypass quota", r.Proto)
 		}
 		connections <- r.RemoteAddr
-		io.WriteString(w, `{"id":7}`)
+		io.WriteString(w, `{"id":7,"private":false}`)
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
