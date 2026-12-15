@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from index_python import stage_sources
+from prepare import eligible, Unsupported
 from publish import publish_local
 from worker import run_job
 
@@ -26,6 +27,18 @@ class LocalIndexTests(unittest.TestCase):
                                  {"PATH", "HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "PYTHONNOUSERSITE"})
             probe.assert_not_called()
             publish.assert_called_once_with(work, work)
+
+    def test_local_documentation_templates_do_not_hide_a_python_project(self):
+        source = dict(type="blob", mode="100644", size=1, path="pkg/api.py")
+        template = dict(source, path="docs/_templates/sidebar.html")
+        tree = {"truncated": False, "tree": [source, template]}
+        eligible(tree, bare_only=True)
+        with self.assertRaises(Unsupported):
+            eligible(tree)
+        for entry in (dict(template, mode="120000"), dict(template, size=9 << 20),
+                      dict(template, path="index.html"), dict(template, path="docs-app/index.html")):
+            with self.assertRaises(Unsupported):
+                eligible(dict(tree, tree=[source, entry]), bare_only=True)
 
     def test_only_write_bounded_regular_python_sources_to_scratch(self):
         with tempfile.TemporaryDirectory() as tmp, patch("index_python.subprocess.check_output") as cat:

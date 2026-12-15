@@ -36,14 +36,19 @@ def github(path):
     return json.loads(data)
 
 
-def eligible(tree):
+def eligible(tree, *, bare_only=False):
     files = [e for e in tree["tree"] if e["type"] != "tree"]
     if (tree.get("truncated") is not False or not 1 <= len(files) <= 2000
             or any(e["mode"] not in ("100644", "100755") for e in files)
             or sum(e["size"] for e in files) > 8 * MIB):
         raise Unsupported("tree exceeds the supported checkout")
     paths = [e["path"].lower() for e in files]
-    if any(p.endswith((".htm", ".html")) for p in paths) or not any(p.endswith(".py") for p in paths):
+    # A documentation template is not an application entry point. The local
+    # reader inventories it but only materializes .py blobs. Leave the paid
+    # capture/index routing policy unchanged.
+    web = any(p.endswith((".htm", ".html"))
+              and not (bare_only and p.startswith(("docs/", "doc/"))) for p in paths)
+    if web or not any(p.endswith(".py") for p in paths):
         raise Unsupported("outside the Python fallback")
 
 
@@ -54,7 +59,7 @@ def prepare(job, work, *, bare_only=False):
     if (meta["private"] is not False or (meta["id"], meta["full_name"]) != (job["id"], slug)
             or meta["language"] != "Python" or meta["size"] > 8192):
         raise Unsupported("repository outside the public Python fallback")
-    eligible(github(slug + "/git/trees/" + commit + "?recursive=1"))
+    eligible(github(slug + "/git/trees/" + commit + "?recursive=1"), bare_only=bare_only)
     (work / "repo.json").write_text(json.dumps({k: meta[k] for k in ("id", "full_name", "private")}))
     repo = work / "upstream.git"
     env = {"PATH": os.environ["PATH"], "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
