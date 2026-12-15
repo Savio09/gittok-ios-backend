@@ -214,6 +214,28 @@ func reconcileSizeRejection(ctx context.Context, a api, ledger *sandbox.Experime
 	return ledger.ConfirmTeardown(id)
 }
 
+// The two-minute lease keeps the 16 MiB transfer cap. At 2 vCPU and 4 GiB,
+// 120 seconds of active compute costs $0.0072 at the checked North Central US
+// rates. Reserve $0.25 including disk, I/O and cleanup. Operators can set a
+// tighter cumulative ceiling but cannot choose their own per-job price.
+func indexQuote(mode string, budget sandbox.BudgetSummary, ceiling int64) (string, int64, error) {
+	purpose, amount := "source-index", int64(500000)
+	switch mode {
+	case "reserve-index":
+		if ceiling == 0 {
+			return purpose, amount, nil // Existing manual mode uses the ledger maximum.
+		}
+	case "reserve-short-index":
+		purpose, amount = "source-index-short", 250000
+	default:
+		return "", 0, errors.New("unknown index lease")
+	}
+	if ceiling <= 0 || ceiling >= budget.LimitMicros || budget.ReservedMicros+amount > ceiling || budget.Unresolved != 0 {
+		return "", 0, errors.New("source-index experiment ceiling reached or operation unresolved")
+	}
+	return purpose, amount, nil
+}
+
 // Reconcile a paid source-index attempt even when indexing itself failed.
 // Only a matched delete receipt and fresh provider absence settle the ledger.
 func reconcileIndex(ctx context.Context, a api, ledger *sandbox.Experiment, dir string) error {
@@ -233,10 +255,10 @@ func reconcileIndex(ctx context.Context, a api, ledger *sandbox.Experiment, dir 
 			return err
 		}
 	}
-	if booking.Purpose != "source-index" || !uuid.MatchString(instance.ID) || cleanup.ID != instance.ID || instance.Attempt != booking.Attempt || cleanup.Attempt != booking.Attempt || cleanup.Age <= 0 {
+	if (booking.Purpose != "source-index" && booking.Purpose != "source-index-short") || !uuid.MatchString(instance.ID) || cleanup.ID != instance.ID || instance.Attempt != booking.Attempt || cleanup.Attempt != booking.Attempt || cleanup.Age <= 0 {
 		return errors.New("invalid source-index teardown receipt")
 	}
-	key := "source-index-" + booking.Digest
+	key := booking.Purpose + "-" + booking.Digest
 	content, err := cleanupFingerprint(a.group, key, booking.Digest)
 	if err != nil {
 		return err

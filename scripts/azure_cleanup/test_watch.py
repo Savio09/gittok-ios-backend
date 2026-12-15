@@ -4,10 +4,18 @@ from datetime import timedelta
 from pathlib import Path
 
 from azure import now, write_once
-from watch import absent, find_target, labels, owned
+from watch import absent, find_target, labels, lifetime, owned
 
 
 class WatchTests(unittest.TestCase):
+    def test_lifecycle_is_fixed_by_purpose(self):
+        for purpose in ("independent-expiry", "source-index-short"):
+            self.assertEqual(lifetime(purpose), 120)
+        for purpose in ("static-web-capture", "source-index"):
+            self.assertEqual(lifetime(purpose), 600)
+        with self.assertRaises(KeyError):
+            lifetime("unknown")
+
     def test_fails_closed_on_foreign_and_duplicate_targets(self):
         attempt = "a" * 32
         row = {

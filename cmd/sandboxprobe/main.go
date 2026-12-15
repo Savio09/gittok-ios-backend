@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "check", "check, init-ledger, budget, run, reserve-cleanup, reserve-process, reserve-candidate, reconcile-manual, reconcile-rejected, reconcile-process, reconcile-size-rejection, reconcile-candidate, reserve-index, or reconcile-index")
+	mode := flag.String("mode", "check", "check, init-ledger, budget, run, reserve-cleanup, reserve-process, reserve-candidate, reconcile-manual, reconcile-rejected, reconcile-process, reconcile-size-rejection, reconcile-candidate, reserve-index, reserve-short-index, or reconcile-index")
 	dir := flag.String("ledger", "", "existing experiment accounting directory (new for init-ledger)")
 	receipt := flag.String("receipt", "", "operator-owned manual teardown receipt")
 	policy := flag.String("policy-digest", "", "SHA-256 of the independent cleanup implementation")
@@ -36,7 +36,7 @@ func run(mode, dir, receipt, policy string, ceiling int64) error {
 		return errors.New("unexpected positional arguments")
 	}
 	switch mode {
-	case "check", "init-ledger", "budget", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate", "reserve-index", "reconcile-index":
+	case "check", "init-ledger", "budget", "run", "reconcile-manual", "reserve-cleanup", "reconcile-rejected", "reserve-process", "reconcile-process", "reserve-candidate", "reconcile-size-rejection", "reconcile-candidate", "reserve-index", "reserve-short-index", "reconcile-index":
 	default:
 		return errors.New("invalid probe mode")
 	}
@@ -109,18 +109,17 @@ func run(mode, dir, receipt, policy string, ceiling int64) error {
 	if mode == "reconcile-size-rejection" {
 		return reconcileSizeRejection(ctx, a, store, receipt)
 	}
-	if mode == "reserve-index" {
-		// OpenExperiment holds the exclusive database lock through the reservation.
-		if ceiling != 0 {
-			budget, err := store.Budget()
-			if err != nil {
-				return err
-			}
-			if ceiling <= 0 || ceiling >= budget.LimitMicros || budget.ReservedMicros+500000 > ceiling {
-				return errors.New("source-index experiment ceiling reached")
-			}
+	if mode == "reserve-index" || mode == "reserve-short-index" {
+		// The ledger is exclusively locked through both the check and the reservation.
+		budget, err := store.Budget()
+		if err != nil {
+			return err
 		}
-		return reserveCleanup(ctx, a, store, policy, "source-index-"+policy, 500000)
+		purpose, amount, err := indexQuote(mode, budget, ceiling)
+		if err != nil {
+			return err
+		}
+		return reserveCleanup(ctx, a, store, policy, purpose+"-"+policy, amount)
 	}
 	if mode == "reconcile-index" {
 		return reconcileIndex(ctx, a, store, receipt)
