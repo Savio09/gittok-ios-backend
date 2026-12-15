@@ -105,6 +105,49 @@ def assertion(node, lines, call):
     return challenge(source_part(line, a), source_part(line, b), distractor(b, a), node.lineno, "test")
 
 
+def observed_after(stmt, call, check, owner):
+    """Keep an observation tied to this call rather than an unrelated assertion."""
+    value = getattr(stmt, "value", None)
+    if isinstance(value, ast.Await):
+        value = value.value
+    if value is not call:
+        return False
+    name = check["expression"]
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        return any(compact(part) == name for target in targets for part in ast.walk(target)
+                   if isinstance(part, (ast.Name, ast.Attribute)) and isinstance(part.ctx, ast.Store))
+    if isinstance(stmt, ast.Expr):
+        # An observer on the receiver, or a nonlocal counter in a callback.
+        if isinstance(call.func, ast.Attribute) and name.startswith(compact(call.func.value) + "."):
+            return True
+        return any(isinstance(item, ast.Nonlocal) and name in item.names for item in ast.walk(owner))
+    return False
+
+
+def variation(call, stmt, check):
+    """Keep the test's result names or a single changed argument, without evaluation."""
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and stmt.value is call:
+        target = stmt.targets[0]
+        if isinstance(target, (ast.List, ast.Tuple)) and len(target.elts) == 2:
+            if all(isinstance(e, ast.Name) and e.id != "_" and len(e.id) <= 24 for e in target.elts):
+                a, b = (e.id for e in target.elts)
+                if check["expression"] in (a, b):
+                    fact = {"pair": [a, b]}
+                    if not call.keywords and not any(isinstance(arg, ast.Starred) for arg in call.args):
+                        fact["positional"] = len(call.args)
+                    return fact
+    # Vary a literal count on a collection result. Leave every other input alone.
+    if check["expected"].startswith(("[", "(")) and compact(call, 44):
+        for i, arg in enumerate(call.args):
+            if isinstance(arg, ast.Constant) and type(arg.value) is int and arg.value > 0:
+                args = [*call.args]
+                args[i] = ast.Constant(value=0)
+                variant = compact(ast.Call(func=call.func, args=args, keywords=call.keywords), 44)
+                if variant:
+                    return {"variant": variant, "original": compact(call)}
+
+
 def outcome(statement):
     if isinstance(statement, ast.If):
         statement = statement.body[0]
@@ -197,6 +240,13 @@ def annotate(tree, lines, path, blocks, edges):
             if doc:
                 block["example"] = doc
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = node.args
+                if (args.defaults and not args.posonlyargs and not node.decorator_list
+                        and args.args[0].arg not in ("self", "cls")):
+                    i = len(args.args) - len(args.defaults)
+                    default = args.defaults[0]
+                    if isinstance(default, ast.Constant) and type(default.value) is int and default.value == 1:
+                        block["default_one"] = [i, args.args[i].arg]
                 for arg, default in zip(reversed(node.args.args), reversed(node.args.defaults)):
                     if (arg.arg == block.get("condition") and isinstance(default, ast.Constant)
                             and isinstance(default.value, str)):
@@ -234,12 +284,13 @@ def annotate(tree, lines, path, blocks, edges):
             parent = parents.get(current)
             siblings = getattr(parent, "body", None)
             if isinstance(siblings, list) and current in siblings:
-                i = siblings.index(current)
-                for candidate in siblings[i + 1:i + 4]:
-                    if candidate.end_lineno - node.lineno > 9:
-                        break
-                    check = assertion(candidate, lines, node)
-                    if check or not isinstance(candidate, ast.Expr):
-                        break
+                i = siblings.index(current) + 1
+                if i < len(siblings) and siblings[i].end_lineno - node.lineno <= 9:
+                    check = assertion(siblings[i], lines, node)
+                    if check and not observed_after(stmt, node, check, parent):
+                        check = None
         if check:
             edge["example"] = check
+            suggestion = variation(node, stmt, check)
+            if suggestion:
+                edge["variation"] = suggestion

@@ -76,6 +76,30 @@ def test_transform():
             self.assertNotIn("example", step)
             self.assertIn("test", step)
 
+    def test_contribution_uses_real_collection_arguments_or_result_names(self):
+        for assignment, hint in [
+            ("head = transform(3, xs)", "transform(0, xs)"),
+            ("head, rest = transform(xs)", "both head and rest"),
+        ]:
+            source = self.source.replace('assert transform("BIG") == "big"', assignment + "\n    assert head == [1]")
+            step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
+            self.assertIn(hint, step["contribution"])
+            self.assertEqual(step["example"]["expected"], "[1]")
+
+    def test_unrelated_assertion_is_not_a_prediction(self):
+        for stmt in ("result = transform(x)", "transform(x)", "assert transform(x) != 1"):
+            source = self.source.replace('assert transform("BIG") == "big"', stmt + "\n    assert other == 3")
+            step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
+            self.assertNotIn("example", step)
+
+    def test_only_suggest_an_omitted_default(self):
+        for args, expected in [("xs", True), ("xs, 2", False), ("xs, limit=3", False), ("*data", False)]:
+            source = self.source.replace("transform(s)", "transform(s, limit=1)")
+            source = source.replace('assert transform("BIG") == "big"',
+                                    f"head, rest = transform({args})\n    assert head == [1]")
+            step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
+            self.assertEqual("limit=0" in step["contribution"], expected)
+
     def test_documented_examples_require_a_literal_call_and_matching_source_pair(self):
         lines = ["def clean(s):", '    """Clean text.', "    >>> clean('Hi')", "    'hi'", '    """']
         node = ast.parse("\n".join(lines)).body[0]

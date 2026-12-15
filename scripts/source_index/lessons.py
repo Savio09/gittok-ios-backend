@@ -95,7 +95,7 @@ def explain(node, edge, first, bounds):
     return title, " ".join(pieces)
 
 
-def next_change(node, edge, example, bounds, previous, test):
+def next_change(node, edge, example, bounds, previous, test, variation=None):
     condition = node.get("condition")
     if condition and bounds[0] <= node["decision"] <= bounds[1]:
         if example and example["kind"] == "doc" and node.get("string_condition"):
@@ -116,6 +116,14 @@ def next_change(node, edge, example, bounds, previous, test):
         if any(c.isalpha() and not c.isascii() for c in expr):
             return f"Try another non-ASCII word beside {expr}. Check which characters survive."
         return f"Start with {expr}. Change one argument and compare the two results."
+    if variation and "pair" in variation:
+        a, b = variation["pair"]
+        default = node.get("default_one")
+        if default and default[0] == variation.get("positional"):
+            return f"Try {default[1]}=0 instead of the default 1 in {test['name']}. What changes in {a} and {b}?"
+        return f"Check both {a} and {b} with the smallest input in {test['name']}. Which part changes first?"
+    if variation and "variant" in variation:
+        return f"Try {variation['variant']} instead of {variation['original']}. What should the result contain?"
     if example:
         return f"Change one input in {test['name']}. Check whether {example['expression']} should stay the same."
     if edge and edge.get("use") == "iteration":
@@ -150,7 +158,7 @@ def teach(step, node, target, test_edge, nodes, previous, first, callers):
         bounds[0] = min(note[0], bounds[0])
     step["lines"] = bounds
     step["title"], step["explanation"] = explain(node, edge, first, bounds)
-    step["contribution"] = next_change(node, edge, example, bounds, previous, test)
+    step["contribution"] = next_change(node, edge, example, bounds, previous, test, (test_edge or {}).get("variation"))
     if note:
         step["contribution"] = f"Source note on line {note[0]} — “{note[1]}”. Check whether the tests already cover it."
     step["caller_count"] = len(callers)
