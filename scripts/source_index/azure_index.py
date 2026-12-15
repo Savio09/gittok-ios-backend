@@ -24,6 +24,23 @@ from candidate import (
     verified_live,
     write_once,
 )
+from watch import lifetime
+
+
+def lease(short, bundle_size):
+    """Pair a fixed provider policy with its reservation and independent deadline."""
+    manifest = json.loads((HERE.parent / "static_capture/manifest.json").read_text())
+    purpose, mode, maximum = "source-index", "reserve-index", 0.50
+    if short:
+        if bundle_size > 256 << 10 or manifest["resources"] != {
+                "cpu": "2000m", "memory": "4096Mi", "disk": "10Gi"}:
+            raise ValueError("outside the short index profile")
+        purpose, mode, maximum = "source-index-short", "reserve-short-index", 0.25
+        manifest["lifecycle"]["autoDeletePolicy"] = {
+            "enabled": True, "trigger": "AfterCreation", "deleteIntervalInSeconds": lifetime(purpose)
+        }
+    manifest["labels"]["purpose"] = purpose
+    return manifest, mode, maximum
 
 
 def main(args):
@@ -56,8 +73,8 @@ def main(args):
         raise ValueError("expected a full Git revision")
     if sum(p.stat().st_size for p in files.values()) > 5 << 20:
         raise ValueError("inputs exceed transfer allowance")
-    manifest = json.loads((HERE.parent / "static_capture/manifest.json").read_text())
-    manifest["labels"]["purpose"] = "source-index"
+    manifest, mode, maximum = lease(args.short_index, files["source.bundle"].stat().st_size)
+    purpose = manifest["labels"]["purpose"]
     hashes = {
         name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in files.items()
     }
@@ -70,7 +87,7 @@ def main(args):
             [
                 args.probe,
                 "-mode",
-                "reserve-index",
+                mode,
                 "-ledger",
                 str(args.ledger),
                 "-index-ceiling-micros", str(args.ceiling),
@@ -85,30 +102,32 @@ def main(args):
             args.state / "reservation.json",
             {
                 "attempt": attempt,
-                "purpose": "source-index",
+                "purpose": purpose,
                 "policy_digest": fingerprint,
-                "max_usd": 0.50,
+                "max_usd": maximum,
                 "max_transfer_bytes": 16 << 20,
             },
         )
         return
     record = json.loads((args.state / "reservation.json").read_text())
-    if record["policy_digest"] != fingerprint or record["purpose"] != "source-index":
+    if record["policy_digest"] != fingerprint or record["purpose"] != purpose or record["max_usd"] != maximum:
         raise ValueError("index inputs changed after reservation")
     c = load(args.state)
     sid = create_owned(c, args.state, manifest)
     try:
-        live = verified_live(c, sid, "source-index")
+        live = verified_live(c, sid, purpose)
         for name, path in files.items():
             upload(c, sid, name, path.read_bytes())
+        command = "timeout -k 2 60 sh guest.sh " if args.short_index else "sh guest.sh "
         execute(
             c,
             sid,
-            "cd /tmp/gittok-static && (sh guest.sh "
+            "cd /tmp/gittok-static && (" + command
             + args.commit
             + " > result.json 2> index.log; echo $? > exit-code) </dev/null >/dev/null 2>&1 &",
         )
-        until = time.monotonic() + 260
+        until = time.monotonic() + (66 if args.short_index else 260)
+        status = "running"
         while time.monotonic() < until:
             status = execute(
                 c,
@@ -172,4 +191,5 @@ if __name__ == "__main__":
     parser.add_argument("--probe")
     parser.add_argument("--ceiling", type=int, default=0)
     parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--short-index", action="store_true")
     main(parser.parse_args())
