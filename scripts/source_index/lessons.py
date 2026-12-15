@@ -99,7 +99,7 @@ def next_change(node, edge, example, bounds, previous, test):
     condition = node.get("condition")
     if condition and bounds[0] <= node["decision"] <= bounds[1]:
         if example and example["kind"] == "doc" and node.get("string_condition"):
-            return f"Use the documented example twice, once with an empty {condition} and once with a nonempty one. Compare the results."
+            return f"Run the same example with an empty {condition} and with a dash. Compare the two results."
         if condition.startswith("not ") and condition[4:].replace(".", "").isidentifier():
             return f"Compare a case where {condition[4:]} is empty with one where it has a value."
         if node.get("outcome"):
@@ -113,6 +113,8 @@ def next_change(node, edge, example, bounds, previous, test):
         if re.search(r"[a-z][A-Z]", expr.split("(", 1)[-1]) and expr.split("(", 1)[0].islower():
             variant = re.sub(r"([a-z])([A-Z])", r"\1-\2", expr, count=1)
             return f"Compare {expr} with {variant}. Should they give the same result?"
+        if any(c.isalpha() and not c.isascii() for c in expr):
+            return f"Try another non-ASCII word beside {expr}. Check which characters survive."
         return f"Start with {expr}. Change one argument and compare the two results."
     if example:
         return f"Change one input in {test['name']}. Check whether {example['expression']} should stay the same."
@@ -142,7 +144,13 @@ def teach(step, node, target, test_edge, nodes, previous, first, callers):
     if example:
         step["example"] = example
     bounds = excerpt(node, step["focus"])
+    note = next(((n, text) for n, text in node.get("notes", [])
+                 if bounds[0] - 2 <= n <= bounds[1] and bounds[1] - n <= 16), None)
+    if note:
+        bounds[0] = min(note[0], bounds[0])
     step["lines"] = bounds
     step["title"], step["explanation"] = explain(node, edge, first, bounds)
     step["contribution"] = next_change(node, edge, example, bounds, previous, test)
+    if note:
+        step["contribution"] = f"Source note on line {note[0]} — “{note[1]}”. Check whether the tests already cover it."
     step["caller_count"] = len(callers)

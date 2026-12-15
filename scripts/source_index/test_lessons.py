@@ -98,3 +98,12 @@ def test_transform():
         self.assertNotEqual(a["symbol"], b["symbol"])
         self.assertNotIn("test", a)
         self.assertNotIn("example", b)
+
+    def test_nearby_source_notes_are_backed_by_visible_comments(self):
+        source = self.source.replace("    if not s:", "    # TODO: exercise the empty input\n    if not s:")
+        steps = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"]
+        self.assertIn("exercise the empty input", steps[1]["contribution"])
+        self.assertLessEqual(steps[1]["lines"][0], 7)
+        self.assertNotIn("exercise the empty input", steps[0]["contribution"])
+        source = self.source.replace("    if not s:", "    value = '# TODO: imaginary request'\n    if not s:")
+        self.assertNotIn("notes", self.index(source)["blocks"]["api.py:6"])

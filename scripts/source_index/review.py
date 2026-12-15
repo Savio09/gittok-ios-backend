@@ -150,6 +150,10 @@ def automatic_review(index, metadata):
             step["contribution"] = f"Try a test that exercises {name} through {caller}. What result should stay the same?"
         steps.append(step)
     subject = purpose(nodes[path[0]]) if nodes[path[0]].get("body_start") else ""
+    if len(subject) > 60:
+        clause = re.split(r" (?:so that|in order to|for which) ", subject, maxsplit=1)[0]
+        if len(clause) >= 24:
+            subject = clause
     title = subject.rstrip(".") if subject and len(subject) <= 95 else (
         f"How {steps[0]['symbol']} uses {steps[-1]['symbol']}")
     return {

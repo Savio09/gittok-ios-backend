@@ -1,6 +1,8 @@
 """Extract small, citable facts from Python syntax. Never evaluate examples."""
 import ast
+from io import StringIO
 import re
+import tokenize
 
 
 def compact(node, limit=55):
@@ -168,8 +170,24 @@ def describe(call, parents):
     return fact
 
 
+def source_notes(lines):
+    """Only cite actual comments. Text inside a string is not a task."""
+    notes = {}
+    try:
+        for token in tokenize.generate_tokens(StringIO("\n".join(lines)).readline):
+            if token.type != tokenize.COMMENT:
+                continue
+            match = re.fullmatch(r"#\s*(TODO|FIXME)\b[:\s-]+(.{4,100})", token.string, re.I)
+            if match and match[2].isprintable():
+                notes[token.start[0]] = match[2].strip()
+    except (tokenize.TokenError, IndentationError):
+        return {}
+    return notes
+
+
 def annotate(tree, lines, path, blocks, edges):
     """Enrich resolved calls only. Join by byte position, even for nested calls."""
+    notes = source_notes(lines)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     by_position = {(e["line"], e.pop("column")): e for e in edges if "to" in e}
     for node in ast.walk(tree):
@@ -186,6 +204,10 @@ def annotate(tree, lines, path, blocks, edges):
             body = node.body[1:] if ast.get_docstring(node) is not None else node.body
             if body:
                 block["body_start"] = body[0].lineno
+                first = max(node.lineno + 1, body[0].lineno - 2)
+                near = [[line, text] for line, text in notes.items() if first <= line <= node.end_lineno]
+                if near:
+                    block["notes"] = near[:4]
             for stmt in body:
                 if stmt.lineno == block.get("decision"):
                     result = outcome(stmt)
