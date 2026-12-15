@@ -150,6 +150,11 @@ def automatic_review(index, metadata):
             step["contribution"] = f"Try a test that exercises {name} through {caller}. What result should stay the same?"
         steps.append(step)
     subject = purpose(nodes[path[0]]) if nodes[path[0]].get("body_start") else ""
+    # A convenience function often only forwards to a method of the same name.
+    # Prefer the implementation's description of the behavior in that case.
+    if (len(path) > 1 and nodes[path[0]]["name"] == nodes[path[1]]["name"]
+            and calls[path[0]][path[1]].get("use") == "return"):
+        subject = purpose(nodes[path[1]]) or subject
     if len(subject) > 60:
         clause = re.split(r" (?:so that|in order to|for which) ", subject, maxsplit=1)[0]
         if len(clause) >= 24:

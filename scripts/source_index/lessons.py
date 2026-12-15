@@ -5,6 +5,7 @@ from collections import defaultdict
 
 def purpose(node):
     text = re.sub(r":(?:\w+:)*\w+:\x60([^\x60]+)\x60", r"\1", node.get("purpose", ""))
+    text = re.sub(r" <[\w.]+>", "", text)
     text = re.sub(r"\x60+([^\x60]+)\x60+|\*([\w.]+)\*", r"\1\2", text)
     return text if not text.startswith((":", ">>>", "#", "..")) else ""
 
@@ -60,6 +61,8 @@ def transfer(node, edge):
     if use == "tuple":
         return "Build the result", f"{expr} supplies item {binding} in the returned tuple."
     if use == "binding" and binding:
+        if edge.get("returned"):
+            return f"Return {binding}", f"{name} calls {expr} and returns the result as {binding}."
         if edge.get("consumer"):
             return f"Before {edge['consumer']}", f"{expr} runs first. Its result goes into {edge['consumer']} as {binding}."
         if edge.get("comparison"):
@@ -84,7 +87,10 @@ def explain(node, edge, first, bounds):
         pieces.append(flow)
     else:
         title = f"Inside {node['name']}"
-        if condition:
+        if init := node.get("constructor"):
+            title = f"Set {init['field']}"
+            pieces.append(f"The constructor stores {init['argument']} in {init['field']}.")
+        elif condition:
             title = "Which branch wins?"
         elif node.get("outcome") and not pieces:
             pieces.append(f"{node['name']} {node['outcome']}.")
@@ -95,8 +101,11 @@ def explain(node, edge, first, bounds):
     return title, " ".join(pieces)
 
 
-def next_change(node, edge, example, bounds, previous, test, variation=None):
+def next_change(node, edge, example, bounds, previous, test, variation=None, constructor=None):
     condition = node.get("condition")
+    if init := node.get("constructor"):
+        where = f" in {test['name']}" if test else ""
+        return f"Create two {node['name']} instances with different {init['argument']} values{where}. Does each keep its own value?"
     if condition and bounds[0] <= node["decision"] <= bounds[1]:
         if example and example["kind"] == "doc" and node.get("string_condition"):
             return f"Run the same example with an empty {condition} and with a dash. Compare the two results."
@@ -122,6 +131,8 @@ def next_change(node, edge, example, bounds, previous, test, variation=None):
         if default and default[0] == variation.get("positional"):
             return f"Try {default[1]}=0 instead of the default 1 in {test['name']}. What changes in {a} and {b}?"
         return f"Check both {a} and {b} with the smallest input in {test['name']}. Which part changes first?"
+    if variation and "observed" in variation:
+        return f"Try {variation['variant']} instead of {variation['original']} in {test['name']}. What should {variation['observed']} be?"
     if variation and "variant" in variation:
         return f"Try {variation['variant']} instead of {variation['original']}. What should the result contain?"
     if example:
@@ -129,6 +140,10 @@ def next_change(node, edge, example, bounds, previous, test, variation=None):
     if edge and edge.get("use") == "iteration":
         return f"Try an empty result from {edge['called_as']}, then two items. Check what {node['name']} returns."
     if edge and edge.get("use") == "binding" and edge.get("binding"):
+        if (constructor and constructor["first"] and edge.get("returned")
+                and edge.get("first_input") == constructor["argument"]):
+            field = constructor["field"].split(".")[-1]
+            return f"Call {node['name']} with two different {edge['first_input']} values. Check {edge['binding']}.{field} after each call."
         return f"Check how {edge['binding']} is used after {edge['called_as']} returns. Add a case for the smallest valid input."
     if edge and edge.get("condition"):
         return f"Change the input that controls {edge['condition']}. Does {edge['called_as']} still run?"
@@ -158,7 +173,9 @@ def teach(step, node, target, test_edge, nodes, previous, first, callers):
         bounds[0] = min(note[0], bounds[0])
     step["lines"] = bounds
     step["title"], step["explanation"] = explain(node, edge, first, bounds)
-    step["contribution"] = next_change(node, edge, example, bounds, previous, test, (test_edge or {}).get("variation"))
+    init = nodes[edge["to"]].get("constructor") if edge else None
+    step["contribution"] = next_change(node, edge, example, bounds, previous, test,
+                                       (test_edge or {}).get("variation"), init)
     if note:
         step["contribution"] = f"Source note on line {note[0]} — “{note[1]}”. Check whether the tests already cover it."
     step["caller_count"] = len(callers)

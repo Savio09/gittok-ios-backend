@@ -100,6 +100,33 @@ def test_transform():
             step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
             self.assertEqual("limit=0" in step["contribution"], expected)
 
+    def test_called_class_highlights_constructor_and_not_a_long_docstring(self):
+        source = """def transform(s):
+    'Clean a label.'
+    item = normalize(s)
+    return item
+
+class normalize:
+    '''A label.
+
+    Usage instructions.
+    '''
+    def __init__(self, s):
+        self.text: str = s
+"""
+        first, step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"]
+        self.assertIn("item.text", first["contribution"])
+        self.assertEqual(step["focus"], [12, 12])
+        self.assertIn("stores s in self.text", step["explanation"])
+        self.assertIn("different s values", step["contribution"])
+        self.assertGreater(step["lines"][0], 9)
+
+    def test_chained_observation_can_suggest_one_changed_argument(self):
+        source = self.source.replace('assert transform("BIG") == "big"', 'assert transform(4).hour == 4')
+        step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
+        self.assertIn("transform(5)", step["contribution"])
+        self.assertEqual(step["example"]["expression"], "transform(4).hour")
+
     def test_documented_examples_require_a_literal_call_and_matching_source_pair(self):
         lines = ["def clean(s):", '    """Clean text.', "    >>> clean('Hi')", "    'hi'", '    """']
         node = ast.parse("\n".join(lines)).body[0]

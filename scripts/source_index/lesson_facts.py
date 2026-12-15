@@ -101,6 +101,8 @@ def assertion(node, lines, call):
     # effect, so never label a named observation as the function's return value.
     if a is not call and not isinstance(a, (ast.Name, ast.Attribute)):
         return
+    if node.lineno == call.lineno and call not in ast.walk(a):
+        return
     line = lines[node.lineno-1]
     return challenge(source_part(line, a), source_part(line, b), distractor(b, a), node.lineno, "test")
 
@@ -127,6 +129,14 @@ def observed_after(stmt, call, check, owner):
 
 def variation(call, stmt, check):
     """Keep the test's result names or a single changed argument, without evaluation."""
+    if (isinstance(stmt, ast.Assert) and compact(call, 32) and len(call.args) == 1
+            and isinstance(call.args[0], ast.Constant) and type(call.args[0].value) is int
+            and 1 <= call.args[0].value < 1000 and not call.keywords):
+        # A chained assertion can observe a property on the object built by a call.
+        expr = check["expression"]
+        if expr.startswith(compact(call) + ".") and expr.rsplit(".", 1)[1].isidentifier():
+            variant = ast.Call(func=call.func, args=[ast.Constant(value=call.args[0].value + 1)], keywords=[])
+            return {"variant": compact(variant), "original": compact(call), "observed": expr.rsplit(".", 1)[1]}
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and stmt.value is call:
         target = stmt.targets[0]
         if isinstance(target, (ast.List, ast.Tuple)) and len(target.elts) == 2:
@@ -195,6 +205,11 @@ def describe(call, parents):
                     if isinstance(value, ast.Call) and any(isinstance(arg, ast.Name)
                             and arg.id == fact["binding"] for arg in value.args):
                         fact["consumer"] = compact(value.func, 36)
+                    elif (isinstance(statement, ast.Return) and isinstance(value, ast.Name)
+                          and value.id == fact["binding"]):
+                        fact["returned"] = True
+                        if call.args and isinstance(call.args[0], ast.Name) and call.args[0].id != "self":
+                            fact["first_input"] = call.args[0].id
                     elif isinstance(statement, ast.If) and any(isinstance(n, ast.Name)
                             and n.id == fact["binding"] for n in ast.walk(statement.test)):
                         fact["comparison"] = compact(statement.test, 48)
@@ -211,6 +226,26 @@ def describe(call, parents):
             break
         child = parent
     return fact
+
+
+def constructor(node, block):
+    """For a class call, show the assignment that keeps a constructor argument."""
+    init = next((m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"), None)
+    if not init:
+        return
+    args = [arg.arg for arg in init.args.posonlyargs + init.args.args + init.args.kwonlyargs]
+    for stmt in init.body:
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or not isinstance(stmt.value, ast.Name):
+            continue
+        target = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
+        if (stmt.value.id in args[1:] and isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name) and target.value.id == args[0]
+                and compact(target, 42) and stmt.end_lineno - stmt.lineno < 5):
+            block.update(body_start=init.lineno, decision=stmt.lineno,
+                         region=[stmt.lineno, stmt.end_lineno],
+                         constructor={"field": compact(target), "argument": stmt.value.id,
+                                      "first": stmt.value.id == args[1]})
+            return
 
 
 def source_notes(lines):
@@ -258,6 +293,8 @@ def annotate(tree, lines, path, blocks, edges):
                 near = [[line, text] for line, text in notes.items() if first <= line <= node.end_lineno]
                 if near:
                     block["notes"] = near[:4]
+            if isinstance(node, ast.ClassDef):
+                constructor(node, block)
             for stmt in body:
                 if stmt.lineno == block.get("decision"):
                     result = outcome(stmt)
