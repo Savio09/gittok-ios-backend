@@ -14,6 +14,7 @@ import traceback
 from azure_index import HERE, write_once
 from prepare import validate
 from publish import publish, publish_local
+from review import NoReadingPath
 
 
 def run_local(args, work):
@@ -156,6 +157,8 @@ if __name__ == "__main__":
     if args.job:
         try:
             result = run_job(args, args.job)
+        except NoReadingPath:
+            result = "unsupported"
         except Exception:
             traceback.print_exc()
             result = "failed"

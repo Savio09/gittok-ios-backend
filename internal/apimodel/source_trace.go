@@ -2,6 +2,7 @@ package apimodel
 
 // SourceTrace cites repository code in call order at one verified Git revision.
 type SourceTrace struct {
+	Origin               string       `json:"origin,omitempty"`
 	RepoID               int64        `json:"repo_id"`
 	Slug                 string       `json:"slug"`
 	Commit               string       `json:"commit"`
@@ -14,6 +15,10 @@ type SourceTrace struct {
 }
 
 type TraceBlock struct {
+	CallName    string        `json:"call_name,omitempty"`
+	CallerCount *int          `json:"caller_count,omitempty"`
+	Example     *TraceExample `json:"example,omitempty"`
+
 	Title        string     `json:"title"`
 	Explanation  string     `json:"explanation"`
 	Symbol       string     `json:"symbol"`
@@ -36,4 +41,15 @@ type TraceTest struct {
 	End      int    `json:"end"`
 	CallLine int    `json:"call_line,omitempty"`
 	Code     string `json:"code,omitempty"`
+}
+
+// TraceExample is one assertion in the linked test or two adjacent lines
+// in the function's docstring. Neither represents a runtime observation.
+type TraceExample struct {
+	Kind        string `json:"kind"`
+	Line        int    `json:"line"`
+	Expression  string `json:"expression"`
+	Expected    string `json:"expected"`
+	Alternative string `json:"alternative"`
+	Code        string `json:"code,omitempty"`
 }

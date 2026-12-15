@@ -84,3 +84,38 @@ func TestContributorEvidenceBoundToExcerptAndRevision(t *testing.T) {
 		t.Fatal("accepted a test outside the repository")
 	}
 }
+
+func TestSourceExamplesMustCiteAVisibleExpectation(t *testing.T) {
+	b := apimodel.TraceBlock{
+		Symbol:  "format",
+		Test:    &apimodel.TraceTest{Start: 4, End: 5, CallLine: 4, Code: "actual = format('a')\nassert actual == 'A'"},
+		Example: &apimodel.TraceExample{Kind: "test", Line: 5, Expression: "actual", Expected: "'A'", Alternative: "'a'"},
+	}
+	if !validExample(b) {
+		t.Fatal("missing cited test expectation")
+	}
+	for _, change := range []func(*apimodel.TraceExample){
+		func(e *apimodel.TraceExample) { e.Line = 4 },
+		func(e *apimodel.TraceExample) { e.Line = 6 },
+		func(e *apimodel.TraceExample) { e.Expected = "'B'" },
+		func(e *apimodel.TraceExample) { e.Alternative = e.Expected },
+		func(e *apimodel.TraceExample) { e.Kind = "observed" },
+		func(e *apimodel.TraceExample) { e.Expression = "" },
+	} {
+		altered := *b.Example
+		change(&altered)
+		other := b
+		other.Example = &altered
+		if validExample(other) {
+			t.Fatalf("accepted unsupported example %+v", altered)
+		}
+	}
+	b.Example = &apimodel.TraceExample{Kind: "doc", Line: 10, Expression: "format('a')", Expected: "'A'", Alternative: "'a'", Code: "    >>> format('a')\n    'A'"}
+	if !validExample(b) {
+		t.Fatal("missing documented example")
+	}
+	b.Symbol = "wrong"
+	if validExample(b) {
+		t.Fatal("cross-function example")
+	}
+}

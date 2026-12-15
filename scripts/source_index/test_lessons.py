@@ -1,0 +1,100 @@
+import ast
+import unittest
+from types import SimpleNamespace
+from pathlib import Path
+
+from index_python import visit
+from lesson_facts import annotate, documented_example
+from publish import test_excerpt, validated_example
+from review import automatic_review
+
+
+class LessonFactsTests(unittest.TestCase):
+    def index(self, source):
+        class Definitions:
+            def goto(self, line, column, follow_imports):
+                name = source.splitlines()[line - 1][:column + 1].split()[-1].split("(")[-1]
+                n = {"transform": 1, "normalize": 6}.get(name)
+                return [SimpleNamespace(module_path=Path("/pkg/api.py"), type="function", line=n)] if n else []
+        nodes, calls = {}, []
+        parts = source.split("\n# tests\n")
+        for path, part in zip(["api.py", "tests/test_api.py"], parts):
+            tree = ast.parse(part)
+            lines = part.splitlines()
+            before = len(calls)
+            script = Definitions()
+            if path.startswith("tests"):
+                script.goto = lambda *_, **kwargs: [
+                    SimpleNamespace(module_path=Path("/pkg/api.py"), type="function", line=1)]
+            visit(tree, None, lines, path, Path("/pkg"), script, nodes, calls)
+            annotate(tree, lines, path, nodes, calls[before:])
+        return dict(blocks=nodes, edges=[e for e in calls if e.get("to") in nodes], commit="a"*40)
+
+    def setUp(self):
+        self.source = """def transform(s):
+    'Clean a label.'
+    text = normalize(s)
+    return text
+
+def normalize(s):
+    if not s:
+        return None
+    return s.lower()
+# tests
+def test_transform():
+    assert transform("BIG") == "big"
+"""
+
+    def test_call_flows_to_named_binding_and_a_verified_prediction(self):
+        index = self.index(self.source)
+        plan = automatic_review(index, dict(id=42, full_name="a/b"))
+        a, b = plan["steps"]
+        self.assertEqual(plan["title"], "Clean a label")
+        self.assertIn("normalize(s)", a["explanation"])
+        self.assertIn("text", a["explanation"])
+        self.assertEqual(a["call_name"], "normalize")
+        self.assertEqual(b["caller_count"], 1)
+        self.assertIn("returns None", b["explanation"])
+        self.assertEqual(a["example"]["expected"], '"big"')
+        self.assertEqual(a["example"]["alternative"], "'BIG'")
+        ref = {"start": 1, "end": 2}
+        lines = self.source.split("# tests\n")[1].splitlines()
+        test_excerpt(ref, a["test"], "api.py:1", index, lines, a["test_line"])
+        def check():
+            return validated_example(a, ref, "api.py:1", index["blocks"]["api.py:1"], [], index)
+        self.assertEqual(check(), a["example"])
+        ref.update(code='def test_transform():\n    assert transform("BIG") == "other"')
+        self.assertIsNone(check())
+        with self.assertRaises(ValueError):
+            test_excerpt(ref, a["test"], "api.py:1", index, lines, 1)
+
+    def test_ambiguous_expectations_never_turn_into_predictions(self):
+        for line in ("assert transform(x) != 0", "assert transform(x) == expected",
+                     "assert not transform(x)", "assert 0 < transform(x) < 4"):
+            index = self.index(self.source.replace('assert transform("BIG") == "big"', line))
+            step = automatic_review(index, dict(id=42, full_name="a/b"))["steps"][0]
+            self.assertNotIn("example", step)
+            self.assertIn("test", step)
+
+    def test_documented_examples_require_a_literal_call_and_matching_source_pair(self):
+        lines = ["def clean(s):", '    """Clean text.', "    >>> clean('Hi')", "    'hi'", '    """']
+        node = ast.parse("\n".join(lines)).body[0]
+        example = documented_example(node, lines)
+        self.assertEqual(example["kind"], "doc")
+        self.assertEqual(example["expected"], "'hi'")
+        def check():
+            return validated_example({"example": example}, None, "", {"example": example, "start": 1, "end": 5}, lines, {})
+        self.assertIn("clean('Hi')", check()["code"])
+        lines[3] = "    other()"
+        self.assertIsNone(check())
+        self.assertIsNone(documented_example(node, lines))
+        lines[2:4] = ["    >>> unrelated('Hi')", "    'hi'"]
+        self.assertIsNone(documented_example(node, lines))
+
+    def test_calls_inside_the_same_file_can_form_a_path_without_tests(self):
+        index = self.index(self.source.split("# tests")[0])
+        a, b = automatic_review(index, dict(id=42, full_name="a/b"))["steps"]
+        self.assertEqual(a["path"], b["path"])
+        self.assertNotEqual(a["symbol"], b["symbol"])
+        self.assertNotIn("test", a)
+        self.assertNotIn("example", b)

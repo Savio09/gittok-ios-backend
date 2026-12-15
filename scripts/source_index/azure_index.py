@@ -32,6 +32,7 @@ def main(args):
         for p in (
             HERE / "requirements.txt",
             HERE / "index_python.py",
+            HERE / "lesson_facts.py",
             HERE / "guest.sh",
             args.inputs / "source.bundle",
             args.inputs / "git.gz",

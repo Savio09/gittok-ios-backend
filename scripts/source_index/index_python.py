@@ -54,6 +54,7 @@ def stage_sources(repo, files, root):
 
 def scan(root, commit, *, repository=None):
     import jedi
+    from lesson_facts import annotate
 
     repo = repository or root
     if git(repo, "rev-parse", "HEAD").decode().strip() != commit:
@@ -103,7 +104,10 @@ def scan(root, commit, *, repository=None):
             continue
         entry["coverage"] = "indexed"
         script = jedi.Script(source, path=root / path, project=project)
-        visit(tree, None, source.splitlines(), path, root, script, blocks, calls)
+        first_call = len(calls)
+        lines = source.splitlines()
+        visit(tree, None, lines, path, root, script, blocks, calls)
+        annotate(tree, lines, path, blocks, calls[first_call:])
     edges = [e for e in calls if e.get("to") in blocks]
     return {
         "commit": commit,
@@ -178,7 +182,7 @@ def visit(node, owner, lines, path, root, script, blocks, calls, context=None):
             context = statement_context(node)
     if isinstance(node, ast.Call) and owner:
         fn = node.func
-        edge = {"from": owner, "line": node.lineno, **(context or {})}
+        edge = {"from": owner, "line": node.lineno, "column": node.col_offset, **(context or {})}
         calls.append(edge)
         if isinstance(fn, (ast.Name, ast.Attribute)):
             # AST columns are UTF-8 byte offsets. Jedi positions count text characters.

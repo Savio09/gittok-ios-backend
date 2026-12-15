@@ -38,18 +38,39 @@ def evidence(step, node, key, next_key, index, tests):
     return result
 
 
-def test_excerpt(reference, key, target, index, lines):
+def test_excerpt(reference, key, target, index, lines, line=None, proof=None):
     """Keep the direct call and its surroundings, even in a long, table-driven test."""
-    line = min(e["line"] for e in index["edges"] if e["from"] == key and e["to"] == target)
+    resolved = [e["line"] for e in index["edges"] if e["from"] == key and e["to"] == target]
+    line = min(resolved) if line is None else line
+    if line not in resolved:
+        raise ValueError("test excerpt must highlight a resolved call")
     start, end = reference["start"], reference["end"]
     if not 1 <= start <= line <= end <= len(lines):
         raise ValueError("test outside indexed source")
     if end - start > 16:
-        start = max(start, line - 2)
+        start = max(start, line - (5 if proof else 2))
         end = min(end, start + 16)
     code = "\n".join(lines[start - 1:end])
     if code and len(code.encode()) <= 2048:
         reference.update(start=start, end=end, call_line=line, code=code)
+
+
+def validated_example(step, ref, key, node, lines, index):
+    item = step.get("example")
+    if not item:
+        return
+    line = item["line"]
+    if item["kind"] == "doc" and node.get("example") == item and node["start"] < line < node["end"]:
+        pair = lines[line - 1:line + 1]
+        if [text.strip() for text in pair] == [">>> " + item["expression"], item["expected"]]:
+            return dict(item, code="\n".join(pair))
+    if item["kind"] == "test" and ref and ref.get("code") and ref["call_line"] <= line <= ref["end"]:
+        assertion = ref["code"].splitlines()[line - ref["start"]]
+        if (item["expression"] in assertion and item["expected"] in assertion
+                and any(e["from"] == step["test"] and e["to"] == key
+                        and e["line"] == ref["call_line"] and e.get("example") == item
+                        for e in index["edges"])):
+            return item
 
 
 def read(path):
@@ -149,10 +170,18 @@ def _publish_graph(index, repository, metadata, store, origin_kind, review=None)
             except UnicodeDecodeError:
                 pass  # Keep a link to the original for non-UTF-8 tests.
             else:
-                test_excerpt(ref, step["test"], key, index, lines)
+                test_excerpt(ref, step["test"], key, index, lines, step.get("test_line"), step.get("example"))
         source = git("cat-file", "blob", tree[node["path"]]).decode().splitlines()
         if end > len(source):
             raise ValueError("excerpt extends beyond the source file")
+        if review is None:
+            example = validated_example(step, details.get("test"), key, node, source, index)
+            if example:
+                details["example"] = example
+            if step.get("call_name"):
+                details["call_name"] = step["call_name"]
+            if "caller_count" in step:
+                details["caller_count"] = step["caller_count"]
         blocks.append(
             {
                 **details,
