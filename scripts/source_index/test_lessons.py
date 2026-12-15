@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from index_python import visit
-from lesson_facts import annotate, documented_example
+from lesson_facts import annotate, describe, documented_example
+from lessons import transfer
 from publish import test_excerpt, validated_example
 from review import automatic_review
 
@@ -126,6 +127,14 @@ class normalize:
         step = automatic_review(self.index(source), dict(id=42, full_name="a/b"))["steps"][0]
         self.assertIn("transform(5)", step["contribution"])
         self.assertEqual(step["example"]["expression"], "transform(4).hour")
+
+    def test_forwarded_calls_distinguish_same_named_methods(self):
+        tree = ast.parse("def parse(text):\n    return parser.parse(text)")
+        stmt = tree.body[0].body[0]
+        edge = describe(stmt.value, {stmt.value: stmt})
+        title, flow = transfer({"name": "parse"}, edge)
+        self.assertIn("text", title)
+        self.assertIn("passes text to parser.parse", flow)
 
     def test_documented_examples_require_a_literal_call_and_matching_source_pair(self):
         lines = ["def clean(s):", '    """Clean text.', "    >>> clean('Hi')", "    'hi'", '    """']

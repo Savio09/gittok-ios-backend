@@ -69,6 +69,9 @@ def transfer(node, edge):
             return f"Look up {binding}", f"{expr} gives {binding} its value. The next branch checks {edge['comparison']}."
         return f"Set {binding}", f"{name} stores the result of {expr} in {binding}."
     if use == "return":
+        if edge.get("receiver") and edge["called_as"] == name:
+            receiver, arg = edge["receiver"], edge["forwarded"]
+            return f"Follow {arg}", f"{name} passes {arg} to {receiver}.{name} and returns its result."
         return "Pass back the result", f"{name} returns the result of {expr} directly."
     if edge.get("condition"):
         return "Check the condition", f"The highlighted branch checks {edge['condition']} around {expr}."

@@ -219,6 +219,10 @@ def describe(call, parents):
             break
         if isinstance(parent, ast.Return) and child is parent.value:
             fact.update(use="return")
+            if (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
+                    and fn.value.id not in ("self", "cls") and len(fn.value.id) <= 28
+                    and len(call.args) == 1 and isinstance(call.args[0], ast.Name) and not call.keywords):
+                fact.update(receiver=fn.value.id, forwarded=call.args[0].id)
             break
         if isinstance(parent, ast.stmt):
             break
