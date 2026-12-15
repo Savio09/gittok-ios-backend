@@ -47,7 +47,7 @@ def eligible(tree):
         raise Unsupported("outside the Python fallback")
 
 
-def prepare(job, work):
+def prepare(job, work, *, bare_only=False):
     validate(job)
     slug, commit = job["slug"], job["commit"]
     meta = github(slug)
@@ -69,6 +69,8 @@ def prepare(job, work):
     git("-C", str(repo), "symbolic-ref", "HEAD", "refs/heads/source")
     if git("-C", str(repo), "rev-parse", "HEAD").decode().strip() != commit:
         raise ValueError("unexpected checkout")
+    if bare_only:
+        return
     git("-C", str(repo), "bundle", "create", str(work / "source.bundle"), "HEAD", "refs/heads/source")
 
 
@@ -76,7 +78,7 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_FSIZE, (12 * MIB, 12 * MIB))
     directory = Path(sys.argv[1]).resolve()
     try:
-        prepare(json.loads((directory / "job.json").read_text()), directory)
+        prepare(json.loads((directory / "job.json").read_text()), directory, bare_only="--bare-only" in sys.argv[2:])
     except Unsupported as error:
         print(error, file=sys.stderr)
         sys.exit(3)

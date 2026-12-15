@@ -52,10 +52,19 @@ def test_excerpt(reference, key, target, index, lines):
         reference.update(start=start, end=end, call_line=line, code=code)
 
 
-def publish(state, repository, metadata_file, store, review=None):
-    def read(path):
-        return json.loads(path.read_bytes())
+def read(path):
+    return json.loads(path.read_bytes())
 
+
+def publish_local(work, store):
+    """A separate, unpaid producer. Never synthesize a sandbox receipt."""
+    job, index, metadata = (read(work / name) for name in ("job.json", "index.json", "repo.json"))
+    if (job["id"], job["slug"], job["commit"]) != (metadata["id"], metadata["full_name"], index["commit"]):
+        raise ValueError("local index differs from selection")
+    return _publish_graph(index, work / "upstream.git", metadata, store, "local_static")
+
+
+def publish(state, repository, metadata_file, store, review=None):
     data = (state / "index.json").read_bytes()
     receipt = read(state / "index-receipt.json")
     if hashlib.sha256(data).hexdigest() != receipt["sha256"]:
@@ -80,6 +89,14 @@ def publish(state, repository, metadata_file, store, review=None):
         or not re.fullmatch("[0-9a-f]{40}", commit)
     ):
         raise ValueError("source revision mismatch")
+    return _publish_graph(index, repository, metadata, store, "sandbox_static", review)
+
+
+def _publish_graph(index, repository, metadata, store, origin_kind, review=None):
+    commit = index["commit"]
+    if metadata["private"] is not False or not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("expected a pinned public repository")
+
     def git(*args):
         return subprocess.check_output(
             ["git", "-C", str(repository), *args], timeout=15
@@ -150,6 +167,7 @@ def publish(state, repository, metadata_file, store, review=None):
         )
     coverage = [f["coverage"] for f in index["files"].values()]
     result = {
+        "origin": origin_kind,
         "repo_id": plan["repo_id"],
         "slug": plan["slug"],
         "commit": commit,

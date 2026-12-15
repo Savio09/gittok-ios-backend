@@ -1,4 +1,4 @@
-"""Serve repository selections over a private Unix socket. One bounded Azure lease at a time."""
+"""Serve repository selections over a private Unix socket. One job at a time."""
 import argparse
 import fcntl
 import json
@@ -13,10 +13,28 @@ import traceback
 
 from azure_index import HERE, write_once
 from prepare import validate
-from publish import publish
+from publish import publish, publish_local
+
+
+def run_local(args, work):
+    # No tokens, Azure credentials, user site packages or checkout on sys.path.
+    # Network preparation is separate from the read-only static pass.
+    env = {"PATH": os.environ["PATH"], "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONNOUSERSITE": "1"}
+    prepared = subprocess.run([sys.executable, str(HERE / "prepare.py"), str(work), "--bare-only"],
+                              env=env, timeout=110)
+    if prepared.returncode == 3:
+        return "unsupported"
+    prepared.check_returncode()
+    subprocess.run([sys.executable, "-I", str(HERE / "static_index.py"), str(work)],
+                   env=env, timeout=90, check=True)
+    publish_local(work, args.traces)
+    return "ready"
 
 
 def run_job(args, work):
+    if getattr(args, "local_static", False):
+        return run_local(args, work)
     job = json.loads((work / "job.json").read_text())
     booking = work / "azure"
     def script(name, *argv, timeout):
@@ -90,9 +108,10 @@ class Selections(socketserver.StreamRequestHandler):
                 return "preparing" if not available and lease.read() == work.name.encode() else "failed"
             if not available or op != "start":
                 return "unavailable"
-            budget = json.loads(subprocess.check_output([args.probe, "-mode", "budget", "-ledger", args.ledger], timeout=1))
-            if budget["unresolved_attempts"] or budget["reserved_usd_micros"] + 500000 > args.ceiling:
-                return "unavailable"
+            if not getattr(args, "local_static", False):
+                budget = json.loads(subprocess.check_output([args.probe, "-mode", "budget", "-ledger", args.ledger], timeout=1))
+                if budget["unresolved_attempts"] or budget["reserved_usd_micros"] + 500000 > args.ceiling:
+                    return "unavailable"
             lease.seek(0)
             lease.truncate()
             lease.write(work.name.encode())
@@ -122,12 +141,17 @@ def serve(args):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("socket", "jobs", "inputs", "traces", "ledger", "probe"):
-        parser.add_argument("--" + option, type=lambda v: Path(v).resolve(), required=True)
-    parser.add_argument("--ceiling", type=int, required=True, help="cumulative experiment ceiling in USD micros")
+    parser.add_argument("--local-static", action="store_true", help="use a local Python/Jedi parser without Azure")
+    for option in ("socket", "jobs", "traces", "inputs", "ledger", "probe"):
+        parser.add_argument("--" + option, type=lambda v: Path(v).resolve(), required=option in ("socket", "jobs", "traces"))
+    parser.add_argument("--ceiling", type=int, help="cumulative experiment ceiling in USD micros")
     parser.add_argument("--job", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not 0 < args.ceiling < 5000000:
+    if args.local_static:
+        if any(value is not None for value in (args.inputs, args.probe, args.ledger, args.ceiling)):
+            parser.error("local indexing does not accept Azure options")
+        args.jobs = args.jobs / "local-static"
+    elif not (args.inputs and args.probe and args.ledger and args.ceiling and 0 < args.ceiling < 5000000):
         parser.error("the ceiling must stay below five dollars")
     if args.job:
         try:
