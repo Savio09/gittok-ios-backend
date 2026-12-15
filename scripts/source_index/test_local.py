@@ -28,6 +28,17 @@ class LocalIndexTests(unittest.TestCase):
             probe.assert_not_called()
             publish.assert_called_once_with(work, work)
 
+    def test_public_token_is_removed_before_analyzing_sources(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("worker.subprocess.run") as run, patch("worker.publish_local"):
+            work = Path(tmp)
+            run.return_value.returncode = 0
+            args = SimpleNamespace(local_static=True, traces=work, public_token="dummy")
+            self.assertEqual(run_job(args, work), "ready")
+            prep, index = run.call_args_list
+            self.assertIn("GITHUB_PUBLIC_TOKEN", prep.kwargs["env"])
+            self.assertNotIn("GITHUB_PUBLIC_TOKEN", index.kwargs["env"])
+            self.assertNotIn("dummy", str(prep.args))
+
     def test_local_documentation_templates_do_not_hide_a_python_project(self):
         source = dict(type="blob", mode="100644", size=1, path="pkg/api.py")
         template = dict(source, path="docs/_templates/sidebar.html")

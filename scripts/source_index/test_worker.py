@@ -6,11 +6,33 @@ import unittest
 from unittest.mock import patch
 
 from azure_index import lease
-from prepare import eligible, Unsupported
+from prepare import eligible, github, Unsupported
 from worker import Selections, admitted
 
 
 class SourceSelections(unittest.TestCase):
+    def test_authenticated_metadata_requires_empty_scopes_on_every_response(self):
+        token = "ghp_" + "x" * 36
+        with patch("prepare.urllib.request.build_opener") as factory:
+            op = factory.return_value.open
+            response = op.return_value.__enter__.return_value
+            response.read.return_value = b'{"id":42}'
+            for invalid in (None, ["repo"], ["", "admin:org"]):
+                response.headers.get_all.return_value = invalid
+                with self.assertRaisesRegex(ValueError, "scopes"):
+                    github("org/repo", token)
+            response.read.assert_not_called()
+            response.headers.get_all.return_value = [""]
+            self.assertEqual(github("org/repo", token), {"id": 42})
+            self.assertEqual(op.call_count, 4)
+            request = op.call_args.args[0]
+            self.assertEqual(request.host, "api.github.com")
+            self.assertNotIn("Authorization", request.headers)
+            self.assertTrue(request.has_header("Authorization"))
+            with self.assertRaises(ValueError):
+                github("org/repo", "not-a-classic-token")
+            self.assertEqual(op.call_count, 4)
+
     def test_short_lease_is_only_for_one_exact_selection(self):
         job = dict(id=7, slug="sample/library", commit="a" * 40)
         args = SimpleNamespace(short_selection=job, ceiling=4750000)

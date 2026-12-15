@@ -17,18 +17,27 @@ from publish import publish, publish_local
 from review import NoReadingPath
 
 
+def isolated_env(work):
+    return {"PATH": os.environ["PATH"], "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONNOUSERSITE": "1"}
+
+
+def prepare_sources(args, work, *flags):
+    env = isolated_env(work)
+    if getattr(args, "public_token", ""):
+        env["GITHUB_PUBLIC_TOKEN"] = args.public_token
+    return subprocess.run([sys.executable, str(HERE / "prepare.py"), str(work), *flags],
+                          env=env, timeout=110)
+
+
 def run_local(args, work):
-    # No tokens, Azure credentials, user site packages or checkout on sys.path.
-    # Network preparation is separate from the read-only static pass.
-    env = {"PATH": os.environ["PATH"], "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONNOUSERSITE": "1"}
-    prepared = subprocess.run([sys.executable, str(HERE / "prepare.py"), str(work), "--bare-only"],
-                              env=env, timeout=110)
+    # Only metadata preparation can use the optional public credential.
+    prepared = prepare_sources(args, work, "--bare-only")
     if prepared.returncode == 3:
         return "unsupported"
     prepared.check_returncode()
     subprocess.run([sys.executable, "-I", str(HERE / "static_index.py"), str(work)],
-                   env=env, timeout=90, check=True)
+                   env=isolated_env(work), timeout=90, check=True)
     publish_local(work, args.traces)
     return "ready"
 
@@ -53,7 +62,7 @@ def run_job(args, work):
         return subprocess.check_output([args.probe, "-mode", mode, "-ledger", args.ledger, *argv], timeout=90)
 
     profile = ["--short-index"] if args.short_selection is not None else []
-    prepared = script("prepare.py", work, *profile, timeout=110)
+    prepared = prepare_sources(args, work, *profile)
     if prepared.returncode == 3:
         return "unsupported"
     prepared.check_returncode()
@@ -134,8 +143,12 @@ class Selections(socketserver.StreamRequestHandler):
             write_once(work / "job.json", job)
             with (work / "worker.log").open("ab") as log:
                 # The child holds the lease independently of the socket server and HTTP request.
+                child_env = os.environ.copy()
+                if getattr(args, "public_token", ""):
+                    child_env["GITHUB_PUBLIC_TOKEN"] = args.public_token
                 self.server.child = subprocess.Popen([sys.executable, __file__, *sys.argv[1:], "--job", work],
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, pass_fds=(lease.fileno(),))
+                    env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    start_new_session=True, pass_fds=(lease.fileno(),))
             return "preparing"
 
 
@@ -163,6 +176,9 @@ if __name__ == "__main__":
                         help="limit the two-minute Azure worker to one operator-approved job.json")
     parser.add_argument("--job", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    # Keep this credential out of every Azure, probe, watchdog and analyzer
+    # subprocess. Never put it in an argument, receipt or sandbox upload.
+    args.public_token = os.environ.pop("GITHUB_PUBLIC_TOKEN", "")
     if args.local_static:
         if any(value is not None for value in (args.inputs, args.probe, args.ledger, args.ceiling, args.short_selection)):
             parser.error("local indexing does not accept Azure options")

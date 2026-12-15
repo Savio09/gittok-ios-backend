@@ -26,10 +26,20 @@ def validate(job):
         raise ValueError("invalid repository selection")
 
 
-def github(path):
+def github(path, token=""):
     request = urllib.request.Request("https://api.github.com/repos/" + path,
                                      headers={"User-Agent": "GitTok-source-index"})
+    if token:
+        if not re.fullmatch(r"ghp_[a-zA-Z0-9]+", token):
+            raise ValueError("public metadata requires a classic no-scope credential")
+        request.add_unredirected_header("Authorization", "Bearer " + token)
     with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+        if token:
+            # Match the Go public client. Check every response before reading
+            # its body and never retry a rejected credential anonymously.
+            scopes = response.headers.get_all("X-OAuth-Scopes")
+            if not scopes or any(value.strip() for value in scopes):
+                raise ValueError("cannot verify empty GitHub scopes")
         data = response.read(2 * MIB + 1)
     if len(data) > 2 * MIB:
         raise Unsupported("repository metadata exceeds limit")
@@ -54,14 +64,14 @@ def eligible(tree, *, bare_only=False, short_index=False):
         raise Unsupported("outside the Python fallback")
 
 
-def prepare(job, work, *, bare_only=False, short_index=False):
+def prepare(job, work, *, bare_only=False, short_index=False, public_token=""):
     validate(job)
     slug, commit = job["slug"], job["commit"]
-    meta = github(slug)
+    meta = github(slug, public_token)
     if (meta["private"] is not False or (meta["id"], meta["full_name"]) != (job["id"], slug)
             or meta["language"] != "Python" or meta["size"] > 8192):
         raise Unsupported("repository outside the public Python fallback")
-    eligible(github(slug + "/git/trees/" + commit + "?recursive=1"), bare_only=bare_only,
+    eligible(github(slug + "/git/trees/" + commit + "?recursive=1", public_token), bare_only=bare_only,
              short_index=short_index)
     (work / "repo.json").write_text(json.dumps({k: meta[k] for k in ("id", "full_name", "private")}))
     repo = work / "upstream.git"
@@ -89,7 +99,8 @@ if __name__ == "__main__":
     directory = Path(sys.argv[1]).resolve()
     try:
         prepare(json.loads((directory / "job.json").read_text()), directory,
-                bare_only="--bare-only" in sys.argv[2:], short_index="--short-index" in sys.argv[2:])
+                bare_only="--bare-only" in sys.argv[2:], short_index="--short-index" in sys.argv[2:],
+                public_token=os.environ.pop("GITHUB_PUBLIC_TOKEN", ""))
     except Unsupported as error:
         print(error, file=sys.stderr)
         sys.exit(3)
