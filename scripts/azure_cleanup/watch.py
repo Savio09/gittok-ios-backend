@@ -55,13 +55,17 @@ def find_target(client, oldest, purpose="independent-expiry"):
     raise TimeoutError("no observable owned target within the discovery window")
 
 
+def lifetime(purpose):
+    return {"independent-expiry": 120, "source-index-short": 120,
+            "static-web-capture": 600, "source-index": 600}[purpose]
+
+
 def watch(state):
     c = load(state)
     c.empty()
     record = json.loads((state / "reservation.json").read_text())
     purpose = record.get("purpose", "independent-expiry")
-    if purpose not in ("independent-expiry", "static-web-capture", "source-index"):
-        raise ValueError("unsupported cleanup policy")
+    seconds = lifetime(purpose)
     armed = now()
     write_once(
         state / "armed.json",
@@ -72,9 +76,7 @@ def watch(state):
     path = "sandboxes/" + sid
     # Schedule from Azure creation time. The five-second lead includes
     # ownership readback, delete latency and the observable NotFound response.
-    target_time = created + dt.timedelta(
-        seconds=115 if purpose == "independent-expiry" else 595
-    )
+    target_time = created + dt.timedelta(seconds=seconds - 5)
     while now() < target_time:
         release = state / "release.json"
         if purpose != "independent-expiry" and release.exists():

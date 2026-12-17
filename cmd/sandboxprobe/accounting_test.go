@@ -13,6 +13,30 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/sandbox"
 )
 
+func TestShortIndexRequiresExplicitCumulativeHeadroom(t *testing.T) {
+	b := sandbox.BudgetSummary{LimitMicros: 5000000, ReservedMicros: 4500000}
+	purpose, amount, err := indexQuote("reserve-short-index", b, 4750000)
+	if err != nil || purpose != "source-index-short" || amount != 250000 {
+		t.Fatal(purpose, amount, err)
+	}
+	for _, limit := range []int64{-1, 0, 4749999, 5000000, 5000001} {
+		if _, _, err := indexQuote("reserve-short-index", b, limit); err == nil {
+			t.Fatalf("invalid ceiling allowed: %d", limit)
+		}
+	}
+	if _, _, err := indexQuote("reserve-index", b, 4750000); err == nil {
+		t.Fatal("standard job admitted at short-job price")
+	}
+	b.ReservedMicros += amount
+	if _, _, err := indexQuote("reserve-short-index", b, 4750000); err == nil {
+		t.Fatal("second job admitted")
+	}
+	b.ReservedMicros, b.Unresolved = 0, 1
+	if _, _, err := indexQuote("reserve-short-index", b, 4750000); err == nil {
+		t.Fatal("admitted with unconfirmed cleanup")
+	}
+}
+
 func TestReconcileUsesBothReceiptsAndLiveInventory(t *testing.T) {
 	dir := t.TempDir()
 	ledger, err := sandbox.InitExperiment(filepath.Join(dir, "ledger"))

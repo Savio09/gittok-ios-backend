@@ -1,6 +1,7 @@
 """Build a reading path using only calls resolved by the isolated indexer."""
 
 from collections import defaultdict
+from lessons import pick_test, purpose, teach, test_edges
 from pathlib import Path
 import re
 
@@ -52,20 +53,29 @@ def highlight(source, line, start, end):
     return [line, line], None
 
 
+class NoReadingPath(ValueError):
+    """There is no connected product path to teach at this revision."""
+
+
 def automatic_review(index, metadata):
     nodes = index["blocks"]
     calls, callers, tests = graph(index)
     if not calls:
-        raise ValueError("no resolved call into product code")
+        raise NoReadingPath("no resolved call into product code")
+
+    candidates = test_edges(index, tests)
+    selected_test = {k: pick_test(nodes[k], edges, nodes) for k, edges in candidates.items()}
 
     def rank(key):
         # Prefer routines used both by the application and by tests. Repeated
         # calls from one caller don't count as independent evidence.
         return (
             role(nodes[key]) != "product",
+            nodes[key]["name"].startswith("_") and "body_start" in nodes[key],
+            not (tests[key] and (nodes[key].get("example") or selected_test[key].get("example"))),
             not (tests[key] and callers[key]),
-            not any(tests[target] for target in calls.get(key, ())),
             -len(tests[key]),
+            not any(tests[target] for target in calls.get(key, ())),
             -len(callers[key]),
             nodes[key]["name"].startswith("_"),
             key,
@@ -96,6 +106,13 @@ def automatic_review(index, metadata):
         hi = min(end, lo + 16)
         previous = path[pos - 1] if pos else min(callers[key], default=None)
         caller = nodes[previous]["name"] if previous else None
+        if "body_start" in node:
+            step = dict(path=node["path"], symbol=name, definition=start, focus=focus)
+            teach(step, node, selected if target else None, selected_test.get(key), nodes,
+                  caller, pos == 0, callers[key])
+            steps.append(step)
+            continue
+        # Legacy sandbox exports do not carry AST usage or assertion facts.
         if target and caller and caller != name:
             why = f"{caller} calls {name}. Follow the call to {nodes[target]['name']} on line {line}."
         elif target:
@@ -132,7 +149,19 @@ def automatic_review(index, metadata):
         else:
             step["contribution"] = f"Try a test that exercises {name} through {caller}. What result should stay the same?"
         steps.append(step)
+    subject = purpose(nodes[path[0]]) if nodes[path[0]].get("body_start") else ""
+    # A convenience function often only forwards to a method of the same name.
+    # Prefer the implementation's description of the behavior in that case.
+    if (len(path) > 1 and nodes[path[0]]["name"] == nodes[path[1]]["name"]
+            and calls[path[0]][path[1]].get("use") == "return"):
+        subject = purpose(nodes[path[1]]) or subject
+    if len(subject) > 60:
+        clause = re.split(r" (?:so that|in order to|for which) ", subject, maxsplit=1)[0]
+        if len(clause) >= 24:
+            subject = clause
+    title = subject.rstrip(".") if subject and len(subject) <= 95 else (
+        f"How {steps[0]['symbol']} uses {steps[-1]['symbol']}")
     return {
         "repo_id": metadata["id"], "slug": metadata["full_name"], "commit": index["commit"],
-        "title": f"How {steps[0]['symbol']} uses {steps[-1]['symbol']}", "steps": steps,
+        "title": title, "steps": steps,
     }

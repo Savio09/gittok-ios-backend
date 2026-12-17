@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
@@ -33,6 +34,37 @@ func validTraceTest(test *apimodel.TraceTest) bool {
 	return test.CallLine >= test.Start && test.CallLine <= test.End &&
 		test.End-test.Start <= 16 && len(test.Code) <= 2048 &&
 		strings.Count(test.Code, "\n") == test.End-test.Start
+}
+
+func validExample(block apimodel.TraceBlock) bool {
+	e := block.Example
+	if e == nil {
+		return true
+	}
+	for _, text := range []string{e.Expression, e.Expected, e.Alternative} {
+		if strings.TrimSpace(text) == "" || len(text) > 256 || strings.IndexFunc(text, func(c rune) bool { return !unicode.IsPrint(c) }) >= 0 {
+			return false
+		}
+	}
+	if e.Line < 1 || e.Expected == e.Alternative {
+		return false
+	}
+	switch e.Kind {
+	case "test":
+		test := block.Test
+		if test == nil || test.Code == "" || e.Code != "" || e.Line < test.CallLine || e.Line > test.End {
+			return false
+		}
+		lines := strings.Split(test.Code, "\n")
+		i := e.Line - test.Start
+		return i >= 0 && i < len(lines) && strings.Contains(lines[i], e.Expression) && strings.Contains(lines[i], e.Expected)
+	case "doc":
+		pair := strings.Split(e.Code, "\n")
+		return len(pair) == 2 && len(e.Code) <= 1024 && strings.HasPrefix(e.Expression, block.Symbol+"(") &&
+			strings.TrimSpace(pair[0]) == ">>> "+e.Expression && strings.TrimSpace(pair[1]) == e.Expected
+	default:
+		return false
+	}
 }
 
 // Attach only after Preview's public-visibility check, including on a cache hit.
@@ -67,7 +99,9 @@ func (s *Service) attachTrace(p *apimodel.RepoPreview, commit string) {
 			(block.FocusStart < block.Start || block.FocusEnd < block.FocusStart || block.FocusEnd > block.End) {
 			return
 		}
-		if !validTraceTest(block.Test) {
+		if !validTraceTest(block.Test) || !validExample(block) ||
+			(block.CallerCount != nil && *block.CallerCount < 0) ||
+			(block.CallName != "" && (!strings.Contains(block.Code, block.CallName) || len(block.CallName) > 256)) {
 			return
 		}
 	}

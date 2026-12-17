@@ -17,3 +17,6 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Python source index worker
+__pycache__/

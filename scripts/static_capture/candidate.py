@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "azure_cleanup"))
 from azure import NoRedirect, now, write_once
 from infra import load
-from watch import owned, timestamp
+from watch import lifetime, owned, timestamp
 
 # Only these operator-provided reviews and browser scenarios are admissible.
 SCENARIOS = {
@@ -172,8 +172,11 @@ def verified_live(c, sid, purpose="static-web-capture"):
         )
     ):
         raise ValueError("unexpected target capability")
-    if live["lifecycle"]["autoDeletePolicy"].get("deleteIntervalInSeconds") != 600:
+    policy = live["lifecycle"]["autoDeletePolicy"]
+    if policy.get("deleteIntervalInSeconds") != lifetime(purpose):
         raise ValueError("incorrect fallback duration")
+    if purpose == "source-index-short" and (policy.get("enabled") is not True or policy.get("trigger") != "AfterCreation"):
+        raise ValueError("missing creation-based expiry")
     return live
 
 

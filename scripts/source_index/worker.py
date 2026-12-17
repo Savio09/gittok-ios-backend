@@ -1,4 +1,4 @@
-"""Serve repository selections over a private Unix socket. One bounded Azure lease at a time."""
+"""Serve repository selections over a private Unix socket. One job at a time."""
 import argparse
 import fcntl
 import json
@@ -13,10 +13,47 @@ import traceback
 
 from azure_index import HERE, write_once
 from prepare import validate
-from publish import publish
+from publish import publish, publish_local
+from review import NoReadingPath
+
+
+def isolated_env(work):
+    return {"PATH": os.environ["PATH"], "HOME": str(work), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONNOUSERSITE": "1"}
+
+
+def prepare_sources(args, work, *flags):
+    env = isolated_env(work)
+    if getattr(args, "public_token", ""):
+        env["GITHUB_PUBLIC_TOKEN"] = args.public_token
+    return subprocess.run([sys.executable, str(HERE / "prepare.py"), str(work), *flags],
+                          env=env, timeout=110)
+
+
+def run_local(args, work):
+    # Only metadata preparation can use the optional public credential.
+    prepared = prepare_sources(args, work, "--bare-only")
+    if prepared.returncode == 3:
+        return "unsupported"
+    prepared.check_returncode()
+    subprocess.run([sys.executable, "-I", str(HERE / "static_index.py"), str(work)],
+                   env=isolated_env(work), timeout=90, check=True)
+    publish_local(work, args.traces)
+    return "ready"
+
+
+def admitted(args, job, budget):
+    selected = getattr(args, "short_selection", None)
+    if selected is not None and job != selected:
+        return False
+    amount = 250000 if selected is not None else 500000
+    return (not budget["unresolved_attempts"]
+            and budget["reserved_usd_micros"] + amount <= args.ceiling)
 
 
 def run_job(args, work):
+    if getattr(args, "local_static", False):
+        return run_local(args, work)
     job = json.loads((work / "job.json").read_text())
     booking = work / "azure"
     def script(name, *argv, timeout):
@@ -24,7 +61,8 @@ def run_job(args, work):
     def probe(mode, *argv):
         return subprocess.check_output([args.probe, "-mode", mode, "-ledger", args.ledger, *argv], timeout=90)
 
-    prepared = script("prepare.py", work, timeout=110)
+    profile = ["--short-index"] if args.short_selection is not None else []
+    prepared = prepare_sources(args, work, *profile)
     if prepared.returncode == 3:
         return "unsupported"
     prepared.check_returncode()
@@ -32,11 +70,11 @@ def run_job(args, work):
                              for line in (HERE / "requirements.txt").read_text().splitlines()]]:
         (work / name).symlink_to(args.inputs / name)
     budget = json.loads(probe("budget"))
-    if budget["unresolved_attempts"] or budget["reserved_usd_micros"] + 500000 > args.ceiling:
+    if not admitted(args, job, budget):
         return "unavailable"
     # Enforce the operator's cumulative ceiling inside the same ledger transaction as the charge.
     script("azure_index.py", "reserve", work, booking, job["commit"], "--probe", args.probe,
-           "--ledger", args.ledger, "--ceiling", args.ceiling, timeout=120).check_returncode()
+           "--ledger", args.ledger, "--ceiling", args.ceiling, *profile, timeout=120).check_returncode()
     watch = [sys.executable, str(HERE.parent / "azure_cleanup/watch.py"), booking]
     if sys.platform == "darwin":
         watch = ["/usr/bin/caffeinate", "-i", *watch]
@@ -48,11 +86,14 @@ def run_job(args, work):
             raise RuntimeError("cleanup did not arm")
         time.sleep(0.2)
     try:
-        script("azure_index.py", "run", work, booking, job["commit"], timeout=440).check_returncode()
+        script("azure_index.py", "run", work, booking, job["commit"], *profile,
+               timeout=110 if profile else 440).check_returncode()
     finally:
         if watchdog.wait(timeout=680) != 0:
             raise RuntimeError("cleanup could not be confirmed")
         probe("reconcile-index", "-receipt", booking)
+    if profile and json.loads((booking / "cleanup.json").read_text())["age_absent_seconds"] > 120:
+        raise RuntimeError("short index exceeded its qualified lifetime")
     publish(booking, work / "upstream.git", work / "repo.json", args.traces)
     return "ready"
 
@@ -90,9 +131,10 @@ class Selections(socketserver.StreamRequestHandler):
                 return "preparing" if not available and lease.read() == work.name.encode() else "failed"
             if not available or op != "start":
                 return "unavailable"
-            budget = json.loads(subprocess.check_output([args.probe, "-mode", "budget", "-ledger", args.ledger], timeout=1))
-            if budget["unresolved_attempts"] or budget["reserved_usd_micros"] + 500000 > args.ceiling:
-                return "unavailable"
+            if not getattr(args, "local_static", False):
+                budget = json.loads(subprocess.check_output([args.probe, "-mode", "budget", "-ledger", args.ledger], timeout=1))
+                if not admitted(args, job, budget):
+                    return "unavailable"
             lease.seek(0)
             lease.truncate()
             lease.write(work.name.encode())
@@ -101,8 +143,12 @@ class Selections(socketserver.StreamRequestHandler):
             write_once(work / "job.json", job)
             with (work / "worker.log").open("ab") as log:
                 # The child holds the lease independently of the socket server and HTTP request.
+                child_env = os.environ.copy()
+                if getattr(args, "public_token", ""):
+                    child_env["GITHUB_PUBLIC_TOKEN"] = args.public_token
                 self.server.child = subprocess.Popen([sys.executable, __file__, *sys.argv[1:], "--job", work],
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, pass_fds=(lease.fileno(),))
+                    env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    start_new_session=True, pass_fds=(lease.fileno(),))
             return "preparing"
 
 
@@ -122,16 +168,33 @@ def serve(args):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("socket", "jobs", "inputs", "traces", "ledger", "probe"):
-        parser.add_argument("--" + option, type=lambda v: Path(v).resolve(), required=True)
-    parser.add_argument("--ceiling", type=int, required=True, help="cumulative experiment ceiling in USD micros")
+    parser.add_argument("--local-static", action="store_true", help="use a local Python/Jedi parser without Azure")
+    for option in ("socket", "jobs", "traces", "inputs", "ledger", "probe"):
+        parser.add_argument("--" + option, type=lambda v: Path(v).resolve(), required=option in ("socket", "jobs", "traces"))
+    parser.add_argument("--ceiling", type=int, help="cumulative experiment ceiling in USD micros")
+    parser.add_argument("--short-selection", type=Path,
+                        help="limit the two-minute Azure worker to one operator-approved job.json")
     parser.add_argument("--job", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not 0 < args.ceiling < 5000000:
+    # Keep this credential out of every Azure, probe, watchdog and analyzer
+    # subprocess. Never put it in an argument, receipt or sandbox upload.
+    args.public_token = os.environ.pop("GITHUB_PUBLIC_TOKEN", "")
+    if args.local_static:
+        if any(value is not None for value in (args.inputs, args.probe, args.ledger, args.ceiling, args.short_selection)):
+            parser.error("local indexing does not accept Azure options")
+        args.jobs = args.jobs / "local-static"
+    elif not (args.inputs and args.probe and args.ledger and args.ceiling and 0 < args.ceiling < 5000000):
         parser.error("the ceiling must stay below five dollars")
+    elif args.short_selection is not None:
+        args.short_selection = json.loads(args.short_selection.read_text())
+        validate(args.short_selection)
+        if set(args.short_selection) != {"id", "slug", "commit"}:
+            parser.error("expected an exact public repository selection")
     if args.job:
         try:
             result = run_job(args, args.job)
+        except NoReadingPath:
+            result = "unsupported"
         except Exception:
             traceback.print_exc()
             result = "failed"

@@ -14,19 +14,56 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], timeout=20)
 
 
-def scan(root, commit):
-    import jedi
+def stage_sources(repo, files, root):
+    """Materialize only bounded Python text in a new, private, disposable import tree."""
+    import re
 
-    if git(root, "rev-parse", "HEAD").decode().strip() != commit:
+    selected = []
+    for name, entry in files.items():
+        if entry["coverage"] != "pending":
+            continue
+        if not re.fullmatch(r"(?:[\w-]+/)*[\w-]+\.py", name) or len(name.encode()) > 512:
+            entry["coverage"] = "unsupported path"
+            continue
+        selected.append((name, entry))
+    if not selected:
+        return
+    blobs = subprocess.check_output(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        input=b"".join(e["blob"].encode() + b"\n" for _, e in selected), timeout=20,
+    )
+    offset = 0
+    for name, entry in selected:
+        header = blobs.index(b"\n", offset)
+        oid, kind, size = blobs[offset:header].split()
+        offset = header + 1
+        data = blobs[offset:offset + int(size)]
+        offset += int(size) + 1
+        if oid.decode() != entry["blob"] or kind != b"blob" or len(data) != int(size):
+            raise ValueError("inconsistent source blob")
+        try:
+            data.decode("utf-8")
+        except UnicodeError:
+            entry["coverage"] = "encoding unsupported"
+            continue
+        target = root / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with target.open("xb") as f:
+            f.write(data)
+
+
+def scan(root, commit, *, repository=None):
+    import jedi
+    from lesson_facts import annotate
+
+    repo = repository or root
+    if git(repo, "rev-parse", "HEAD").decode().strip() != commit:
         raise ValueError("unexpected checkout revision")
     files = {}
     blocks = {}
     calls = []
-    project = jedi.Project(
-        root, sys_path=[str(root)], smart_sys_path=False, load_unsafe_extensions=False
-    )
     jedi.settings.auto_import_modules = []
-    rows = git(root, "ls-tree", "-rz", "--long", "HEAD").split(b"\0")
+    rows = git(repo, "ls-tree", "-rz", "--long", "HEAD").split(b"\0")
     if len(rows) > 5001:
         raise ValueError("tree exceeds the 5000-file inventory limit")
     source_bytes = 0
@@ -44,8 +81,22 @@ def scan(root, commit):
             entry["coverage"] = "size limit"
             continue
         source_bytes += int(size)
-        with tokenize.open(root / path) as f:
-            source = f.read()
+        entry["coverage"] = "pending"
+    if repository is not None:
+        stage_sources(repository, files, root)
+    # Many packages put the import root under src/. Never import a project
+    # module or infer paths from its virtualenv or setup.py.
+    roots = [str(root / "src"), str(root)] if (root / "src").is_dir() else [str(root)]
+    project = jedi.Project(root, sys_path=roots, smart_sys_path=False, load_unsafe_extensions=False)
+    for path, entry in files.items():
+        if entry["coverage"] != "pending":
+            continue
+        try:
+            with tokenize.open(root / path) as f:
+                source = f.read()
+        except (UnicodeError, LookupError, SyntaxError):
+            entry["coverage"] = "encoding unsupported"
+            continue
         try:
             tree = ast.parse(source)
         except (ValueError, SyntaxError):
@@ -53,7 +104,10 @@ def scan(root, commit):
             continue
         entry["coverage"] = "indexed"
         script = jedi.Script(source, path=root / path, project=project)
-        visit(tree, None, source.splitlines(), path, root, script, blocks, calls)
+        first_call = len(calls)
+        lines = source.splitlines()
+        visit(tree, None, lines, path, root, script, blocks, calls)
+        annotate(tree, lines, path, blocks, calls[first_call:])
     edges = [e for e in calls if e.get("to") in blocks]
     return {
         "commit": commit,
@@ -128,7 +182,7 @@ def visit(node, owner, lines, path, root, script, blocks, calls, context=None):
             context = statement_context(node)
     if isinstance(node, ast.Call) and owner:
         fn = node.func
-        edge = {"from": owner, "line": node.lineno, **(context or {})}
+        edge = {"from": owner, "line": node.lineno, "column": node.col_offset, **(context or {})}
         calls.append(edge)
         if isinstance(fn, (ast.Name, ast.Attribute)):
             # AST columns are UTF-8 byte offsets. Jedi positions count text characters.
