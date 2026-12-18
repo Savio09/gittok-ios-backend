@@ -73,6 +73,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the same pinned wheels as the source worker
+        run: |
+          python3 -m venv "$RUNNER_TEMP/source-worker"
+          "$RUNNER_TEMP/source-worker/bin/python" -I -m pip --isolated install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r scripts/source_index/requirements.txt
+          echo "$RUNNER_TEMP/source-worker/bin" >> "$GITHUB_PATH"
       - name: Verify offline application behavior
         id: checks
         run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/backend-checks.log"

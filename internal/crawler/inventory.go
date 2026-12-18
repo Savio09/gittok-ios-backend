@@ -40,6 +40,7 @@ const (
 	kindSetupPy      manifestKind = "setup.py"
 	kindRequirements manifestKind = "requirements.txt"
 	kindPubspec      manifestKind = "pubspec.yaml"
+	kindSwiftPM      manifestKind = "Package.swift"
 	kindDocker       manifestKind = "Dockerfile"
 )
 
@@ -62,6 +63,8 @@ func manifestKindOf(p string) (manifestKind, bool) {
 		return kindRequirements, true
 	case "pubspec.yaml", "pubspec.yml":
 		return kindPubspec, true
+	case "package.swift":
+		return kindSwiftPM, true
 	case "dockerfile":
 		return kindDocker, true
 	}
@@ -72,7 +75,7 @@ func manifestKindOf(p string) (manifestKind, bool) {
 // component (a package, module or crate) rather than describing its directory's.
 func (k manifestKind) definesComponent() bool {
 	switch k {
-	case kindNPM, kindGoMod, kindCargo, kindPyProject, kindSetupPy, kindPubspec:
+	case kindNPM, kindGoMod, kindCargo, kindPyProject, kindSetupPy, kindPubspec, kindSwiftPM:
 		return true
 	}
 	return false

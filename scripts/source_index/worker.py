@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 
-from azure_index import HERE, write_once
+from azure_index import HERE, pinned_wheels, write_once
 from prepare import validate
 from publish import publish, publish_local
 from review import NoReadingPath
@@ -66,8 +66,7 @@ def run_job(args, work):
     if prepared.returncode == 3:
         return "unsupported"
     prepared.check_returncode()
-    for name in ["git.gz", *[line.split(" --")[0].replace("==", "-") + "-py2.py3-none-any.whl"
-                             for line in (HERE / "requirements.txt").read_text().splitlines()]]:
+    for name in ["git.gz", *dict(pinned_wheels())]:
         (work / name).symlink_to(args.inputs / name)
     budget = json.loads(probe("budget"))
     if not admitted(args, job, budget):

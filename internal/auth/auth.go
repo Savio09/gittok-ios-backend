@@ -270,32 +270,75 @@ func (v *Verifier) fetchKeys() (map[string]*clerk.JSONWebKey, error) {
 	return keys, nil
 }
 
+func extractBearer(r *http.Request) (token string, present bool, validFormat bool) {
+	values := r.Header.Values("Authorization")
+	if len(values) == 0 {
+		return "", false, false
+	}
+	if len(values) != 1 {
+		return "", true, false
+	}
+	parts := strings.Fields(values[0])
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", true, false
+	}
+	return parts[1], true, true
+}
+
+func writeAuthError(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	status, code, message := http.StatusUnauthorized, "authentication_required", "Sign in to continue."
+	if errors.Is(err, ErrUnavailable) {
+		status, code, message = http.StatusServiceUnavailable, "authentication_unavailable", "Authentication is temporarily unavailable."
+		w.Header().Set("Retry-After", "5")
+	} else {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gittok"`)
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "code": code})
+}
+
 // Require preserves the existing string error field and adds a stable code.
 // Guest read routes deliberately do not use this middleware.
 func (v *Verifier) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		values := r.Header.Values("Authorization")
+		token, _, ok := extractBearer(r)
 		var p Principal
 		err := ErrInvalid
-		if len(values) == 1 {
-			parts := strings.Fields(values[0])
-			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
-				p, err = v.Verify(r.Context(), parts[1])
-			}
+		if ok {
+			p, err = v.Verify(r.Context(), token)
 		}
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			status, code, message := http.StatusUnauthorized, "authentication_required", "Sign in to access walkthrough generation."
-			if errors.Is(err, ErrUnavailable) {
-				status, code, message = http.StatusServiceUnavailable, "authentication_unavailable", "Authentication is temporarily unavailable."
-				w.Header().Set("Retry-After", "5")
-			} else {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="gittok"`)
-			}
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "code": code})
+			writeAuthError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
+	})
+}
+
+// Optional allows unauthenticated Guest requests to proceed without a Principal,
+// while strictly rejecting malformed, expired, or invalid Bearer credentials
+// with 401/503 when authentication is enabled on the server.
+func (v *Verifier) Optional(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v == nil || !v.cfg.Enabled() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token, present, ok := extractBearer(r)
+		if !present {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var p Principal
+		err := ErrInvalid
+		if ok {
+			p, err = v.Verify(r.Context(), token)
+		}
+		if err != nil {
+			writeAuthError(w, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))

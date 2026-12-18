@@ -43,20 +43,23 @@ const (
 	constructGoServerCall    = "go.server-call"  // span: a call resolved to a net/http server entry point
 	constructFlutterEntry    = "flutter.app-entry"
 	constructViteLibrary     = "vite.library-config"
-	constructDockerExpose    = "dockerfile.expose"  // span: an EXPOSE instruction
-	constructNativeShells    = "native-shells"      // listing: android/ and ios/ directories
-	constructIndexHTML       = "entry.index-html"   // listing: an index.html
-	constructSrcApp          = "entry.src-app"      // listing: a src/App root component
-	constructSrcMain         = "entry.src-main"     // listing: a src/main bootstrap
-	constructAppConfig       = "entry.app-config"   // listing: a web-app build config
-	constructRustBinTarget   = "cargo.implicit-bin" // listing: src/main.rs or src/bin/*.rs
-	constructRustLibTarget   = "cargo.implicit-lib" // listing: src/lib.rs
-	constructSupportingPath  = "supporting-path"    // listing: a component manifest under an example/docs/tooling directory
-	constructGoNoServer      = "go.no-server"       // scope: the command's package, read, parsed, no server call
-	constructGoNoCommand     = "go.no-command"      // scope: go.mod plus every consulted root/cmd/ package clause, none main
-	constructCompleteReads   = "complete-reads"     // scope: manifests read in full
-	constructCoveringListing = "covering-listing"   // scope: complete reads plus a listing covering Depth segments
-	constructCompleteListing = "complete-listing"   // scope: complete reads plus a listing neither truncated nor depth-limited
+	constructDockerExpose    = "dockerfile.expose"            // span: an EXPOSE instruction
+	constructSwiftLibrary    = "swift.library-product"        // span: Package.swift .library( declaration
+	constructSwiftExecutable = "swift.executable-product"     // span: Package.swift .executable( / .executableTarget(
+	constructAndroidApp      = "android.application-manifest" // span: AndroidManifest.xml <application ...>
+	constructNativeShells    = "native-shells"                // listing: android/ and ios/ directories
+	constructIndexHTML       = "entry.index-html"             // listing: an index.html
+	constructSrcApp          = "entry.src-app"                // listing: a src/App root component
+	constructSrcMain         = "entry.src-main"               // listing: a src/main bootstrap
+	constructAppConfig       = "entry.app-config"             // listing: a web-app build config
+	constructRustBinTarget   = "cargo.implicit-bin"           // listing: src/main.rs or src/bin/*.rs
+	constructRustLibTarget   = "cargo.implicit-lib"           // listing: src/lib.rs
+	constructSupportingPath  = "supporting-path"              // listing: a component manifest under an example/docs/tooling directory
+	constructGoNoServer      = "go.no-server"                 // scope: the command's package, read, parsed, no server call
+	constructGoNoCommand     = "go.no-command"                // scope: go.mod plus every consulted root/cmd/ package clause, none main
+	constructCompleteReads   = "complete-reads"               // scope: manifests read in full
+	constructCoveringListing = "covering-listing"             // scope: complete reads plus a listing covering Depth segments
+	constructCompleteListing = "complete-listing"             // scope: complete reads plus a listing neither truncated nor depth-limited
 )
 
 // Witness ties an observation to the inspection. Which fields are meaningful
@@ -242,6 +245,21 @@ func validateSpan(st *inspIndex, w Witness) error {
 		start, end, port := dockerExposeSpan(content, st.complete(w.Path))
 		if port == "" || w.Start != start || w.End != end {
 			return fmt.Errorf("%s bytes %d–%d are not a supported complete EXPOSE instruction", w.Path, w.Start, w.End)
+		}
+	case constructSwiftLibrary:
+		info := parseSwiftPackage(content)
+		if !info.hasLibrary() || w.Start != info.libStart || w.End != info.libEnd {
+			return fmt.Errorf("%s bytes %d–%d are not a Package.swift .library() declaration", w.Path, w.Start, w.End)
+		}
+	case constructSwiftExecutable:
+		info := parseSwiftPackage(content)
+		if !info.hasExecutable() || w.Start != info.execStart || w.End != info.execEnd {
+			return fmt.Errorf("%s bytes %d–%d are not a Package.swift executable declaration", w.Path, w.Start, w.End)
+		}
+	case constructAndroidApp:
+		start, end := androidApplicationSpan(content)
+		if end <= start || w.Start != start || w.End != end {
+			return fmt.Errorf("%s bytes %d–%d are not an AndroidManifest.xml <application> tag", w.Path, w.Start, w.End)
 		}
 	default:
 		return fmt.Errorf("unknown span construct %q", w.Construct)

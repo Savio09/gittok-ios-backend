@@ -55,6 +55,7 @@ def stage_sources(repo, files, root):
 def scan(root, commit, *, repository=None):
     import jedi
     from lesson_facts import annotate
+    from setup_agent import inventory, investigate
 
     repo = repository or root
     if git(repo, "rev-parse", "HEAD").decode().strip() != commit:
@@ -66,6 +67,7 @@ def scan(root, commit, *, repository=None):
     rows = git(repo, "ls-tree", "-rz", "--long", "HEAD").split(b"\0")
     if len(rows) > 5001:
         raise ValueError("tree exceeds the 5000-file inventory limit")
+    documents = investigate(inventory(rows), lambda oid: git(repo, "cat-file", "blob", oid))
     source_bytes = 0
     for row in filter(None, rows):
         meta, raw = row.split(b"\t", 1)
@@ -114,6 +116,7 @@ def scan(root, commit, *, repository=None):
         "indexer": "jedi",
         "version": jedi.__version__,
         "files": files,
+        "setup_documents": documents,
         "blocks": blocks,
         "edges": edges,
         "callSites": len(calls),

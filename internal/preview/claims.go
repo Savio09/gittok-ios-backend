@@ -104,6 +104,14 @@ func factClaim(in Input, f crawler.Fact) (candidate, bool) {
 		c.Explanation = fmt.Sprintf("%q contains a call to %q resolved to a net/http server entry point.", source.Ref, f.Name)
 		c.Supports = "An inspected non-test source construct in " + where + "."
 		c.Limit = "Static syntax does not establish reachability, successful execution or a running service."
+	case crawler.FactExample:
+		if excerpt == "" {
+			return candidate{}, false
+		}
+		c.Label = "Usage example"
+		c.Explanation = "The project shows this example in its documentation."
+		c.Supports = "A documented example of using the project."
+		c.Limit = "Example from the authors. GitTok did not run it."
 	case crawler.FactReadme:
 		if excerpt == "" {
 			return candidate{}, false

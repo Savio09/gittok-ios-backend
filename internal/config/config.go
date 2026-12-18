@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/analysis"
@@ -27,9 +28,13 @@ type Config struct {
 	// dedicated cache directory; empty selects the default.
 	PreviewCacheTTL time.Duration
 	PreviewCacheDir string
+	// DatabaseURL (DATABASE_URL) enables durable PostgreSQL persistence for
+	// accounts, previews, profiles, saved shortlists, and triage events.
+	DatabaseURL string
 	// AnalysisLimits bounds each repository acquisition and local inspection.
 	AnalysisLimits analysis.Limits
 	Walkthrough    Walkthrough
+	AI             AIConfig
 	Auth           auth.Config
 }
 
@@ -69,6 +74,10 @@ func Load() (Config, error) {
 		cfg.PreviewCacheTTL = ttl
 	}
 	cfg.PreviewCacheDir = os.Getenv("PREVIEW_CACHE_DIR")
+	cfg.DatabaseURL = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if cfg.DatabaseURL != "" && !strings.HasPrefix(cfg.DatabaseURL, "postgres://") && !strings.HasPrefix(cfg.DatabaseURL, "postgresql://") {
+		return Config{}, fmt.Errorf("DATABASE_URL must use a postgres:// or postgresql:// scheme")
+	}
 	cfg.AnalysisLimits = analysis.DefaultLimits()
 	if raw := os.Getenv("ANALYSIS_TIMEOUT"); raw != "" {
 		d, err := time.ParseDuration(raw)
@@ -102,6 +111,10 @@ func Load() (Config, error) {
 	}
 	var err error
 	cfg.Walkthrough, err = loadWalkthrough()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AI, err = loadAI()
 	if err != nil {
 		return Config{}, err
 	}

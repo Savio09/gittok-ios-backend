@@ -19,6 +19,8 @@ type Repo struct {
 	Description   string
 	Language      string // primary language, may be empty
 	Stars         int
+	OpenIssues    int
+	HasIssues     bool
 	License       string    // SPDX id (e.g. "MIT"), or license name, or empty
 	HTMLURL       string    // the repo's github.com page
 	PushedAt      time.Time // last push (proxy for last-commit activity)
@@ -50,6 +52,8 @@ type repoPayload struct {
 	Description     string `json:"description"`
 	Language        string `json:"language"`
 	StargazersCount int    `json:"stargazers_count"`
+	OpenIssuesCount int    `json:"open_issues_count"`
+	HasIssues       *bool  `json:"has_issues"`
 	License         *struct {
 		SPDXID string `json:"spdx_id"`
 		Name   string `json:"name"`
@@ -77,7 +81,7 @@ func (p *repoPayload) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	p.metadata = make(map[string]MetadataField)
-	for _, key := range []string{"full_name", "description", "language", "stargazers_count", "pushed_at", "archived", "fork"} {
+	for _, key := range []string{"full_name", "description", "language", "stargazers_count", "open_issues_count", "has_issues", "pushed_at", "archived", "fork"} {
 		raw, ok := fields[key]
 		if !ok {
 			continue
@@ -116,6 +120,9 @@ func (p *repoPayload) UnmarshalJSON(data []byte) error {
 	// whitespace; excerpts are intentionally never generated from parsed metadata.
 	if field, ok := p.metadata["stargazers_count"]; ok && !field.Null {
 		p.metadata["stargazers_count"] = MetadataField{Value: strconv.Itoa(p.StargazersCount)}
+	}
+	if field, ok := p.metadata["open_issues_count"]; ok && !field.Null {
+		p.metadata["open_issues_count"] = MetadataField{Value: strconv.Itoa(p.OpenIssuesCount)}
 	}
 	return nil
 }
@@ -156,6 +163,8 @@ func (p repoPayload) repo() Repo {
 		Description:   p.Description,
 		Language:      p.Language,
 		Stars:         p.StargazersCount,
+		OpenIssues:    p.OpenIssuesCount,
+		HasIssues:     p.HasIssues != nil && *p.HasIssues,
 		License:       licenseLabel(p.License),
 		HTMLURL:       p.HTMLURL,
 		PushedAt:      p.PushedAt,

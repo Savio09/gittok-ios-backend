@@ -257,7 +257,7 @@ func TestCacheDiagnosticsSecondLookupHitKeepsOriginalCapture(t *testing.T) {
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}
-	cachePath := filepath.Join(s.cache.dir, key(7, "r").file())
+	cachePath := filepath.Join(s.cache.(*PreviewCache).dir, key(7, "r").file())
 	storedBefore, err := os.ReadFile(cachePath)
 	if err != nil {
 		t.Fatal(err)

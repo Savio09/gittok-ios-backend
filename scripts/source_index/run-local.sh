@@ -14,7 +14,7 @@ Usage: scripts/source_index/run-local.sh
   .local/lessons/venv/bin/python -m pip install --only-binary=:all: --no-deps --require-hashes -r scripts/source_index/requirements.txt
 
 Set GITTOK_BASE_URL=http://127.0.0.1:18863 in the Xcode simulator Run scheme.
-Open Discover → Learn → Open a GitHub repository and enter a public Python project.
+Open Discover → Search → Open a GitHub repository and enter a public Python project.
 Overrides: GITTOK_INDEX_DATA (state), GITTOK_INDEX_PYTHON (venv Python), PORT.
 USAGE
 }
@@ -23,7 +23,7 @@ if [[ "$#" -gt 0 ]]; then
     usage >&2
     exit 2
 fi
-if ! "$python" -I -c 'import jedi, parso; assert (jedi.__version__, parso.__version__) == ("0.19.2", "0.8.4")'; then
+if ! "$python" -I -c 'import jedi, parso, pocketflow; assert (jedi.__version__, parso.__version__) == ("0.19.2", "0.8.4")'; then
     usage >&2
     exit 1
 fi

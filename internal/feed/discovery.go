@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
@@ -22,6 +23,7 @@ type RepositorySearcher interface {
 }
 type discoveryCursor struct {
 	Version int    `json:"version"`
+	Track   string `json:"track,omitempty"`
 	Date    string `json:"date"`
 	Page    int    `json:"page"`
 }
@@ -37,15 +39,21 @@ var errDiscoveryCursor = errors.New("discovery cursor expired or invalid; refres
 // metadata never substitutes for the preview pipeline's fresh public check.
 // Date anchors bound the query; live star-ranked pages are not a snapshot.
 type DiscoveryService struct {
-	search      RepositorySearcher
-	ttl         time.Duration
-	now         func() time.Time
-	interval    time.Duration
-	gate        chan struct{}
-	mu          sync.Mutex
-	cache       map[discoveryCursor]discoveryCacheEntry
-	queryCache  map[querySearchKey]discoveryCacheEntry
-	lastRequest time.Time // owned by gate, including failures
+	search          RepositorySearcher
+	active          ActiveOSSSearcher
+	catalog         CatalogStore
+	hydrator        PreviewHydrator
+	personalization PersonalizationReader
+	seedSlugs       []string
+	catalogTTL      time.Duration
+	ttl             time.Duration
+	now             func() time.Time
+	interval        time.Duration
+	gate            chan struct{}
+	mu              sync.Mutex
+	cache           map[discoveryCursor]discoveryCacheEntry
+	queryCache      map[querySearchKey]discoveryCacheEntry
+	lastRequest     time.Time // owned by gate, including failures
 }
 
 func NewDiscoveryService(search RepositorySearcher, ttl time.Duration) *DiscoveryService {
@@ -64,9 +72,12 @@ func NewPublicDiscoveryService(search *githubclient.Client, ttl time.Duration) *
 func (s *DiscoveryService) cursor(raw string) (discoveryCursor, error) {
 	today := s.now().UTC().Truncate(24 * time.Hour)
 	if raw == "" {
-		return discoveryCursor{1, today.Format("2006-01-02"), 1}, nil
+		if s.active != nil {
+			return discoveryCursor{Version: 2, Track: "seed", Date: today.Format("2006-01-02"), Page: 1}, nil
+		}
+		return discoveryCursor{Version: 1, Date: today.Format("2006-01-02"), Page: 1}, nil
 	}
-	if len(raw) > 128 {
+	if len(raw) > 160 {
 		return discoveryCursor{}, errDiscoveryCursor
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(raw)
@@ -76,7 +87,19 @@ func (s *DiscoveryService) cursor(raw string) (discoveryCursor, error) {
 	var c discoveryCursor
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Version != 1 || c.Page < 2 || c.Page > githubclient.DiscoveryMaxPages {
+	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF {
+		return discoveryCursor{}, errDiscoveryCursor
+	}
+	switch c.Version {
+	case 1:
+		if c.Track != "" || c.Page < 2 || c.Page > githubclient.DiscoveryMaxPages {
+			return discoveryCursor{}, errDiscoveryCursor
+		}
+	case 2:
+		if s.active == nil || c.Track != "active" || c.Page < 1 || c.Page > githubclient.DiscoveryMaxPages {
+			return discoveryCursor{}, errDiscoveryCursor
+		}
+	default:
 		return discoveryCursor{}, errDiscoveryCursor
 	}
 	date, err := time.Parse("2006-01-02", c.Date)
@@ -116,6 +139,9 @@ func (s *DiscoveryService) Feed(ctx context.Context, raw string) (apimodel.Feed,
 	}
 	if page, err, ok := s.cached(c); ok {
 		return page, err
+	}
+	if c.Version == 2 {
+		return s.curatedFeed(ctx, c)
 	}
 	if err := s.waitForSearch(ctx); err != nil {
 		return apimodel.Feed{}, err
@@ -179,6 +205,11 @@ func (s *DiscoveryService) remember(c discoveryCursor, entry discoveryCacheEntry
 	s.cache[c] = entry
 }
 
+// UsePersonalization attaches a profile/event reader for GET /v1/feed?mode=for_you.
+func (s *DiscoveryService) UsePersonalization(p PersonalizationReader) {
+	s.personalization = p
+}
+
 func (s *DiscoveryService) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, err := s.Feed(r.Context(), r.URL.Query().Get("cursor"))
@@ -190,6 +221,28 @@ func (s *DiscoveryService) Handler() http.HandlerFunc {
 			w.Header().Set("Retry-After", "10")
 			writeJSON(w, 503, map[string]string{"error": "Public discovery is temporarily unavailable. Try again shortly."})
 			return
+		}
+		if r.URL.Query().Get("mode") == "for_you" && s.personalization != nil {
+			if principal, ok := auth.FromContext(r.Context()); ok {
+				pctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				rawProfile, found, pErr := s.personalization.GetUserProfile(pctx, principal.ID)
+				events, eErr := s.personalization.ListRecentTriageEvents(pctx, principal.ID, 200)
+				cancel()
+				var prof *apimodel.Profile
+				if pErr == nil && found && len(rawProfile) > 0 {
+					var parsed apimodel.Profile
+					if json.Unmarshal(rawProfile, &parsed) == nil {
+						prof = &parsed
+					}
+				}
+				if eErr != nil {
+					events = nil
+				}
+				if prof != nil || len(events) > 0 {
+					page.Items = RankForUser(page.Items, prof, events)
+					page.Subtitle = "Ranked for your stack and goals"
+				}
+			}
 		}
 		writeJSON(w, 200, page)
 	}

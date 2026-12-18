@@ -43,6 +43,13 @@ def lease(short, bundle_size):
     return manifest, mode, maximum
 
 
+def pinned_wheels():
+    for line in (HERE / "requirements.txt").read_text().splitlines():
+        spec, digest = line.split(" --hash=sha256:")
+        tag = "py3" if spec.startswith("pocketflow==") else "py2.py3"
+        yield spec.replace("==", "-") + f"-{tag}-none-any.whl", digest
+
+
 def main(args):
     files = {
         p.name: p
@@ -50,6 +57,7 @@ def main(args):
             HERE / "requirements.txt",
             HERE / "index_python.py",
             HERE / "lesson_facts.py",
+            HERE / "setup_agent.py",
             HERE / "guest.sh",
             args.inputs / "source.bundle",
             args.inputs / "git.gz",
@@ -62,9 +70,7 @@ def main(args):
             != "00c84136d8294294580daa32f25b3e83ddb8341e9b5b70722e4c9a973ba5f749"
         ):
             raise ValueError("Git binary digest mismatch")
-    for line in (HERE / "requirements.txt").read_text().splitlines():
-        spec, digest = line.split(" --hash=sha256:")
-        name = spec.replace("==", "-") + "-py2.py3-none-any.whl"
+    for name, digest in pinned_wheels():
         wheel = args.inputs / name
         if hashlib.sha256(wheel.read_bytes()).hexdigest() != digest:
             raise ValueError("wheel digest mismatch")

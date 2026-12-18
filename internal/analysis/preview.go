@@ -2,9 +2,11 @@ package analysis
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
 
@@ -26,7 +28,11 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		if err != nil {
 			return apimodel.RepoPreview{}, err
 		}
-		return s.render(ctx, a)
+		p, err := s.render(ctx, a)
+		if err == nil && a.Inspection.Revision.Resolved {
+			s.attachPreviewGuidance(ctx, &p, a.Inspection.Revision.Ref)
+		}
+		return p, err
 	}
 	// Admission comes first: a refused caller makes no GitHub request at all.
 	if s.flights != nil {
@@ -44,7 +50,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	key := CacheKey{RepoID: repo.ID, Owner: repo.Owner, Name: repo.Name}
 	cacheable := s.cache != nil && repo.ID > 0
 	if cacheable {
-		p, ok := s.cachedPreview(key)
+		p, ok := s.cachedPreview(workCtx, key)
 		s.observeCacheLookup(requestCacheLookup, ok)
 		if err := ctx.Err(); err != nil {
 			return apimodel.RepoPreview{}, err
@@ -59,12 +65,13 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 	var commit string
 	var captured time.Time
 	var source SourceSnapshot
+	var immediate []apimodel.SetupStep
 	run := func(ctx context.Context) (apimodel.RepoPreview, bool, error) {
 		// A previous leader may have stored this identity's result after this
 		// caller's lookup missed: serve it as the hit it is, without restoring
 		// it (its provenance and expiry stay those of the original capture).
 		if cacheable {
-			p, ok := s.cachedPreview(key)
+			p, ok := s.cachedPreview(workCtx, key)
 			s.observeCacheLookup(workCacheLookup, ok)
 			if err := ctx.Err(); err != nil {
 				return apimodel.RepoPreview{}, false, err
@@ -85,9 +92,16 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		}
 		commit, captured = a.Inspection.Revision.Ref, a.CapturedAt
 		source, _ = a.SourceSnapshot()
+		immediate = p.SetupGuide
+		if a.Inspection.Revision.Resolved {
+			s.attachPreviewGuidance(ctx, &p, commit)
+		}
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
 	store := func(p apimodel.RepoPreview) {
+		p.SetupGuide = immediate
+		p.RepositoryNotes = nil
+		p.ReaderPending = false
 		p.Recording = nil
 		p.SourceTrace = nil
 		p.IndexRevision = ""
@@ -118,7 +132,7 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		return apimodel.RepoPreview{}, err
 	}
 	if a.Inspection.Revision.Resolved {
-		s.attachEvidence(&p, a.Inspection.Revision.Ref)
+		s.attachPreviewEvidence(&p, a.Inspection.Revision.Ref, a.snapshot)
 	}
 	return p, nil
 }
@@ -133,10 +147,98 @@ func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 s
 	return s.cache.source(SourceIdentity{RepoID: repoID, Owner: owner, Name: name, Commit: commit}, policySHA256)
 }
 
-func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
-	p, commit, ok := s.cache.getWithRevision(key)
+func (s *Service) cachedPreview(ctx context.Context, key CacheKey) (apimodel.RepoPreview, bool) {
+	entry, ok := s.cache.getEntry(key)
 	if ok {
-		s.attachEvidence(&p, commit)
+		s.attachPreviewEvidence(&entry.Preview, entry.Commit, entry.snapshot)
+		s.attachPreviewGuidance(ctx, &entry.Preview, entry.Commit)
 	}
-	return p, ok
+	return entry.Preview, ok
+}
+
+// Rebuild a reading path only from the sealed acquisition at this revision.
+// Operator-published traces and the on-demand worker take precedence.
+func (s *Service) attachPreviewEvidence(p *apimodel.RepoPreview, commit string, snapshot SourceSnapshot) {
+	s.attachEvidence(p, commit)
+	if !s.publicOnly || p.SourceTrace != nil || p.IndexRevision != "" || p.Recording != nil {
+		return
+	}
+	in, err := snapshot.PreviewInput()
+	if err == nil && in.Inspection.Revision.Ref == commit {
+		if p.Language == "JavaScript" {
+			p.SourceTrace = preview.ExampleTrace(in, *p)
+		}
+		if p.SourceTrace == nil {
+			p.SourceTrace = preview.SourcePair(in, *p)
+		}
+	}
+}
+
+// CachedPreviewInput returns the sealed preview.Input for a cached repository
+// when available in the local snapshot cache.
+func (s *Service) CachedPreviewInput(repoID int64, owner, name string) (preview.Input, bool) {
+	if !s.publicOnly || s.cache == nil || repoID <= 0 {
+		return preview.Input{}, false
+	}
+	if entry, ok := s.cache.getEntry(CacheKey{RepoID: repoID, Owner: owner, Name: name}); ok {
+		if in, err := entry.snapshot.PreviewInput(); err == nil && in.Inspection.Revision.Resolved {
+			return in, true
+		}
+	}
+	return preview.Input{}, false
+}
+
+// AttachArchitecture derives the README-independent CodeArchitecture blueprint
+// from the sealed cached SourceSnapshot when available, falling back to the
+// non-README commit-pinned source claims already in the cached preview.
+func (s *Service) AttachArchitecture(p *apimodel.RepoPreview) {
+	s.attachArchitecture(p)
+}
+
+func (s *Service) attachArchitecture(p *apimodel.RepoPreview) {
+	if !s.publicOnly || p == nil || p.Architecture != nil {
+		return
+	}
+	if in, ok := s.CachedPreviewInput(p.GitHubID, p.Owner, p.Name); ok {
+		if arch := preview.BuildArchitecture(in, p.Kind); arch != nil {
+			p.Architecture = arch
+			return
+		}
+	}
+	p.Architecture = preview.BuildArchitectureFromPreview(p)
+}
+
+func (s *Service) attachNarratedWalkthrough(ctx context.Context, p *apimodel.RepoPreview) {
+	if !s.publicOnly || p == nil || p.NarratedWalkthrough != nil {
+		return
+	}
+	commit := ""
+	if p.Architecture != nil && githubclient.ValidCommitID(p.Architecture.Commit) {
+		commit = p.Architecture.Commit
+	} else if p.SourceContext != nil && githubclient.ValidCommitID(p.SourceContext.Commit) {
+		commit = p.SourceContext.Commit
+	}
+	if s.artifacts != nil && p.GitHubID > 0 && githubclient.ValidCommitID(commit) {
+		if rec, found, err := s.artifacts.GetWalkthroughArtifact(ctx, p.GitHubID, commit, "ai_walkthrough"); err == nil && found {
+			var nw apimodel.NarratedWalkthrough
+			if json.Unmarshal(rec.PayloadJSON, &nw) == nil && nw.EvidenceMode == apimodel.NotExecuted && len(nw.Sections) > 0 {
+				valid := true
+				for _, sec := range nw.Sections {
+					if len(sec.Claims) != 1 || !preview.ValidateStoryVisual(sec.Claims[0].Visual, sec.Claims[0]) {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					p.NarratedWalkthrough = &nw
+					return
+				}
+			}
+		}
+	}
+	var inPtr *preview.Input
+	if in, ok := s.CachedPreviewInput(p.GitHubID, p.Owner, p.Name); ok {
+		inPtr = &in
+	}
+	p.NarratedWalkthrough = preview.BuildCodeWalkthrough(p, p.Architecture, inPtr)
 }

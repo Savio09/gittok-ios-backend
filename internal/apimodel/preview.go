@@ -184,10 +184,13 @@ type SourceContext struct {
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
-	Recording     *Recording     `json:"recording,omitempty"`
-	IndexRevision string         `json:"index_revision,omitempty"`
-	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
-	SourceContext *SourceContext `json:"source_context,omitempty"`
+	RepositoryNotes []RepositoryNote `json:"repository_notes,omitempty"`
+	ReaderPending   bool             `json:"reader_pending,omitempty"`
+	SetupGuide      []SetupStep      `json:"setup_guide,omitempty"`
+	Recording       *Recording       `json:"recording,omitempty"`
+	IndexRevision   string           `json:"index_revision,omitempty"`
+	SourceTrace     *SourceTrace     `json:"source_trace,omitempty"`
+	SourceContext   *SourceContext   `json:"source_context,omitempty"`
 	// Presentation marks an accepted story separately from a source report.
 	Presentation string   `json:"presentation,omitempty"`
 	ID           string   `json:"id"`
@@ -206,9 +209,128 @@ type RepoPreview struct {
 	GitHubURL    string       `json:"github_url"`
 	License      string       `json:"license,omitempty"`
 
-	Media    *Media    `json:"media,omitempty"`
-	Signals  []Signal  `json:"signals,omitempty"`
-	Metrics  []Metric  `json:"metrics,omitempty"`
-	Fit      *Fit      `json:"fit,omitempty"`
-	Sections []Section `json:"sections,omitempty"`
+	Media               *Media                 `json:"media,omitempty"`
+	Signals             []Signal               `json:"signals,omitempty"`
+	Metrics             []Metric               `json:"metrics,omitempty"`
+	Fit                 *Fit                   `json:"fit,omitempty"`
+	Readiness           *ContributionReadiness `json:"readiness,omitempty"`
+	SetupSummary        *SetupSummary          `json:"setup_summary,omitempty"`
+	Architecture        *CodeArchitecture      `json:"architecture,omitempty"`
+	NarratedWalkthrough *NarratedWalkthrough   `json:"narrated_walkthrough,omitempty"`
+	Sections            []Section              `json:"sections,omitempty"`
+}
+
+// NarratedWalkthrough is a structured, commit-pinned multi-beat audio/visual
+// orientation storyboard that renders alongside RepoPreview's adaptive preview.
+type NarratedWalkthrough struct {
+	Tier         string       `json:"tier"` // "code_derived" | "ai_enhanced"
+	Provider     string       `json:"provider,omitempty"`
+	Model        string       `json:"model,omitempty"`
+	Commit       string       `json:"commit,omitempty"`
+	EvidenceMode EvidenceMode `json:"evidence_mode"` // always "not_executed"
+	Sections     []Section    `json:"sections"`
+}
+
+// ArchitectureModule summarizes a primary code directory or workspace package
+// derived from the commit-pinned Git tree (never from README prose).
+type ArchitectureModule struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Role      string `json:"role"`
+	FileCount int    `json:"file_count"`
+	URL       string `json:"url,omitempty"`
+}
+
+// CodeSurface is a single code-derived entry point, route, export, command,
+// platform target, or stack highlight tied to commit-pinned source evidence.
+type CodeSurface struct {
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Lines  string `json:"lines,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// CodeArchitecture is a deterministic, README-independent technical blueprint
+// assembled from the Git tree, manifests, and inspected source files.
+type CodeArchitecture struct {
+	Lens              RepoKind             `json:"lens"`
+	Summary           string               `json:"summary"`
+	ReadmeIndependent bool                 `json:"readme_independent"`
+	EvidenceMode      EvidenceMode         `json:"evidence_mode"`
+	Commit            string               `json:"commit,omitempty"`
+	Modules           []ArchitectureModule `json:"modules,omitempty"`
+	EntryPoints       []CodeSurface        `json:"entry_points,omitempty"`
+	Highlights        []CodeSurface        `json:"highlights,omitempty"`
+}
+
+// ReadinessStatus summarizes whether a repository appears contributor-ready
+// based strictly on observed metadata and/or source evidence.
+type ReadinessStatus string
+
+const (
+	ReadinessReady      ReadinessStatus = "ready"
+	ReadinessPartial    ReadinessStatus = "partial"
+	ReadinessUnverified ReadinessStatus = "unverified"
+)
+
+// ReadinessState is the evidence outcome for a single readiness signal.
+type ReadinessState string
+
+const (
+	ReadinessPass    ReadinessState = "pass"
+	ReadinessCaution ReadinessState = "caution"
+	ReadinessUnknown ReadinessState = "unknown"
+)
+
+// ReadinessBasis records whether a readiness signal came from GitHub metadata
+// or from commit-pinned source inspection.
+type ReadinessBasis string
+
+const (
+	ReadinessBasisMetadata ReadinessBasis = "metadata"
+	ReadinessBasisSource   ReadinessBasis = "source"
+)
+
+// ReadinessSignal is a single "Ready to Contribute?" indicator rendered on a card.
+type ReadinessSignal struct {
+	Key   string         `json:"key"`
+	Label string         `json:"label"`
+	State ReadinessState `json:"state"`
+	Basis ReadinessBasis `json:"basis"`
+}
+
+// ContributionReadiness aggregates honest contributor-readiness cues for a repo.
+type ContributionReadiness struct {
+	Status  ReadinessStatus   `json:"status"`
+	Signals []ReadinessSignal `json:"signals"`
+}
+
+// SetupSummary is a compact, evidence-backed summary of how to get started
+// locally, derived strictly from commit-pinned setup steps or manifest claims.
+type SetupSummary struct {
+	Runtime      string       `json:"runtime,omitempty"`
+	Command      string       `json:"command,omitempty"`
+	Burden       string       `json:"burden,omitempty"`
+	EvidenceMode EvidenceMode `json:"evidence_mode"`
+	SourceRef    string       `json:"source_ref,omitempty"`
+}
+
+// SetupStep is a specific upstream declaration, never a result of execution.
+// Paired Windows and Linux commands must come from the same documented table row.
+type SetupStep struct {
+	Origin  string `json:"origin,omitempty"`
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	Windows string `json:"windows,omitempty"`
+	Source  Source `json:"source"`
+}
+
+// RepositoryNote is a model interpretation, independent of deterministic claims.
+type RepositoryNote struct {
+	Kind    string `json:"kind"`
+	Summary string `json:"summary"`
+	Model   string `json:"model"`
+	Source  Source `json:"source"`
 }

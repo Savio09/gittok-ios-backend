@@ -19,6 +19,7 @@ const (
 	FactTarget     FactKind = "target"
 	FactServerCall FactKind = "server-call"
 	FactReadme     FactKind = "readme"
+	FactExample    FactKind = "usage-example"
 	// FactGoPackage is positive source evidence for relevance, even when a
 	// different file supplied the classifier's chosen role. It is not a claim
 	// about the package's runtime behavior.
@@ -135,8 +136,12 @@ func CollectFactsContext(ctx context.Context, insp Inspection) []Fact {
 				}
 			}
 			if isReadme(p) {
-				if w, ok := readmeWitness(f); ok {
-					out = append(out, Fact{Kind: FactReadme, Component: comp.root, Name: "README passage", Witness: w})
+				purpose, usage := readmeEvidence(f)
+				if purpose.Quote != "" {
+					out = append(out, Fact{Kind: FactReadme, Component: comp.root, Name: "README passage", Witness: purpose})
+				}
+				if usage.Quote != "" {
+					out = append(out, Fact{Kind: FactExample, Component: comp.root, Name: "Usage example", Witness: usage})
 				}
 			}
 		}
@@ -190,42 +195,6 @@ func dependencyWitness(st *inspIndex, d depDecl) Witness {
 func isReadme(p string) bool {
 	base := strings.ToLower(path.Base(p))
 	return base == "readme" || strings.HasPrefix(base, "readme.")
-}
-
-func readmeWitness(f SourceFile) (Witness, bool) {
-	if !utf8.ValidString(f.Content) {
-		return Witness{}, false
-	}
-	offset := 0
-	fenced := false
-	for _, line := range strings.SplitAfter(f.Content, "\n") {
-		text := strings.TrimSpace(line)
-		if strings.HasPrefix(text, "```") || strings.HasPrefix(text, "~~~") {
-			fenced = !fenced
-		}
-		if !fenced && text != "" && len(line) <= 1024 && !strings.HasPrefix(text, "#") && !strings.HasPrefix(text, "[!") && !strings.HasPrefix(text, "![") && !strings.HasPrefix(text, "<") && !strings.HasPrefix(text, "===") && !strings.HasPrefix(text, "---") && !strings.HasPrefix(text, "```") && !strings.HasPrefix(text, "~~~") {
-			end := offset + len(strings.TrimRight(line, "\r\n"))
-			// Quote a whole short paragraph, rather than a sentence fragment at
-			// the author's hard-wrapped first line. Preserve intervening bytes.
-			nextOffset := offset + len(line)
-			for _, next := range strings.SplitAfter(f.Content[nextOffset:], "\n") {
-				trimmed := strings.TrimSpace(next)
-				if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-					break
-				}
-				end = nextOffset + len(strings.TrimRight(next, "\r\n"))
-				if end-offset > 1024 {
-					return Witness{}, false
-				}
-				nextOffset += len(next)
-			}
-			if end > offset {
-				return Witness{Kind: WitnessSpan, Path: f.Path, Start: offset, End: end, Quote: f.Content[offset:end], Construct: "readme.quote"}, true
-			}
-		}
-		offset += len(line)
-	}
-	return Witness{}, false
 }
 
 // Import is a package imported by a read, parsed, non-test Go source,

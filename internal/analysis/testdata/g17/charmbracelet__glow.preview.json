@@ -108,6 +108,28 @@
       "evidence_mode": "not_executed"
     },
     {
+      "kind": "how",
+      "title": "Inspected source constructs",
+      "claims": [
+        {
+          "label": "Usage example",
+          "source": {
+            "kind": "file",
+            "ref": "README.md",
+            "lines": "140-144",
+            "url": "https://github.com/charmbracelet/glow/blob/8b0600fa445535b9c53194c0d4f7fe3cf700ef3e/README.md#L140-L144"
+          },
+          "excerpt": "# Read from file\nglow README.md\n\n# Read from stdin\necho \"[Glow](https://github.com/charmbracelet/glow)\" | glow -",
+          "explanation": "The project shows this example in its documentation.",
+          "supports": "A documented example of using the project.",
+          "limit": "Example from the authors. GitTok did not run it.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
       "kind": "stack",
       "title": "Declared stack",
       "claims": [
