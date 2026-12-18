@@ -110,6 +110,15 @@ type indexed struct {
 	expires time.Time
 }
 
+// previewCacheStore is the shared internal boundary satisfied by both the
+// bounded on-disk PreviewCache and the PostgreSQL-backed DBPreviewCache.
+type previewCacheStore interface {
+	Get(k CacheKey) (apimodel.RepoPreview, bool)
+	getEntry(k CacheKey) (cacheEntry, bool)
+	putWithSource(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview, source SourceSnapshot) bool
+	source(identity SourceIdentity, policy string) (SourceSnapshot, bool)
+}
+
 // PreviewCache is safe for concurrent use within one process.
 type PreviewCache struct {
 	dir       string
@@ -266,34 +275,48 @@ func (c *PreviewCache) read(name string) (cacheEntry, int64, error) {
 	if len(b) > c.limits.MaxEntryBytes {
 		return cacheEntry{}, 0, errors.New("cache entry exceeds the size limit")
 	}
+	e, err := decodeCacheEnvelope(name, b, c.limits)
+	if err != nil {
+		return cacheEntry{}, 0, err
+	}
+	return e, int64(len(b)), nil
+}
+
+// decodeCacheEnvelope validates a serialized preview cache envelope against
+// size, canonical SHA-256, identity, chronology, and optional source-snapshot
+// invariants. Both disk and PostgreSQL preview caches call this single path.
+func decodeCacheEnvelope(expectedKey string, b []byte, limits CacheLimits) (cacheEntry, error) {
+	if len(b) > limits.MaxEntryBytes {
+		return cacheEntry{}, errors.New("cache entry exceeds the size limit")
+	}
 	if !boundedSourceSnapshotJSON(b) {
-		return cacheEntry{}, 0, errors.New("invalid cache encoding")
+		return cacheEntry{}, errors.New("invalid cache encoding")
 	}
 	var envelope cacheEnvelope
 	decoder := json.NewDecoder(bytes.NewReader(b))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&envelope) != nil || envelope.Schema != cacheSchemaVersion {
-		return cacheEntry{}, 0, errors.New("invalid cache schema")
+		return cacheEntry{}, errors.New("invalid cache schema")
 	}
 	canonical, err := encodeCacheEntry(envelope.Entry)
 	if err != nil || !bytes.Equal(canonical, b) {
-		return cacheEntry{}, 0, errors.New("corrupt cache entry")
+		return cacheEntry{}, errors.New("corrupt cache entry")
 	}
 	e := envelope.Entry
 	k := CacheKey{RepoID: e.RepoID, Owner: e.Owner, Name: e.Name, version: e.Version}
-	if e.RepoID <= 0 || !preview.ValidIdentity(e.Owner, e.Name) || e.Version <= 0 || k.file() != name || e.CapturedAt.IsZero() || !e.Expires.After(e.CapturedAt) || !cachePreviewIdentityMatches(k, e.Preview) {
-		return cacheEntry{}, 0, errors.New("invalid cache identity or chronology")
+	if e.RepoID <= 0 || !preview.ValidIdentity(e.Owner, e.Name) || e.Version <= 0 || k.file() != expectedKey || e.CapturedAt.IsZero() || !e.Expires.After(e.CapturedAt) || !cachePreviewIdentityMatches(k, e.Preview) {
+		return cacheEntry{}, errors.New("invalid cache identity or chronology")
 	}
 	if len(e.Source) > 0 {
 		identity := SourceIdentity{RepoID: e.RepoID, Owner: e.Owner, Name: e.Name, Commit: e.Commit}
 		e.snapshot, err = DecodeSourceSnapshot(e.Source, identity, e.SourcePolicy)
 		if err != nil || e.Version != builderVersion() || e.Preview.GitHubID != e.RepoID || !e.snapshot.payload().CapturedAt.Equal(e.CapturedAt) {
-			return cacheEntry{}, 0, errors.New("invalid cached source")
+			return cacheEntry{}, errors.New("invalid cached source")
 		}
 	} else if e.SourcePolicy != "" {
-		return cacheEntry{}, 0, errors.New("source policy without source")
+		return cacheEntry{}, errors.New("source policy without source")
 	}
-	return e, int64(len(b)), nil
+	return e, nil
 }
 
 // Get returns the cached preview for k while it is current. An entry that is
@@ -358,25 +381,35 @@ func (c *PreviewCache) Put(k CacheKey, commit string, capturedAt time.Time, p ap
 	return c.putWithSource(k, commit, capturedAt, p, SourceSnapshot{})
 }
 
-func (c *PreviewCache) putWithSource(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview, source SourceSnapshot) bool {
+// buildCacheEnvelope constructs and encodes a canonical cache entry within
+// limits, falling back to omitting raw source when only the source pushes an
+// entry over MaxEntryBytes. Shared by disk and PostgreSQL preview caches.
+func buildCacheEnvelope(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview, source SourceSnapshot, limits CacheLimits, now time.Time) (cacheEntry, []byte, bool) {
 	if !cachePreviewIdentityMatches(k, p) {
-		return false
+		return cacheEntry{}, nil, false
 	}
-	now := c.now()
-	e := cacheEntry{Version: k.builder(), RepoID: k.RepoID, Owner: k.Owner, Name: k.Name, Commit: commit, CapturedAt: capturedAt.UTC(), Expires: now.Add(c.limits.TTL).UTC(), Preview: p}
+	e := cacheEntry{Version: k.builder(), RepoID: k.RepoID, Owner: k.Owner, Name: k.Name, Commit: commit, CapturedAt: capturedAt.UTC(), Expires: now.Add(limits.TTL).UTC(), Preview: p}
 	identity := SourceIdentity{RepoID: k.RepoID, Owner: k.Owner, Name: k.Name, Commit: commit}
 	if source.encoded != "" && k.builder() == builderVersion() && source.Identity() == identity && source.payload().CapturedAt.Equal(capturedAt) && p.GitHubID == k.RepoID {
 		e.Source, _ = source.Encode()
 		e.SourcePolicy = source.PolicySHA256()
 	}
 	b, err := encodeCacheEntry(e)
-	if err == nil && len(b) > c.limits.MaxEntryBytes && len(e.Source) > 0 {
+	if err == nil && len(b) > limits.MaxEntryBytes && len(e.Source) > 0 {
 		// A raw miss must not destroy an ordinary preview that fits the same cap.
 		e.Source = nil
 		e.SourcePolicy = ""
 		b, err = encodeCacheEntry(e)
 	}
-	if err != nil || len(b) > c.limits.MaxEntryBytes {
+	if err != nil || len(b) > limits.MaxEntryBytes {
+		return cacheEntry{}, nil, false
+	}
+	return e, b, true
+}
+
+func (c *PreviewCache) putWithSource(k CacheKey, commit string, capturedAt time.Time, p apimodel.RepoPreview, source SourceSnapshot) bool {
+	e, b, ok := buildCacheEnvelope(k, commit, capturedAt, p, source, c.limits, c.now())
+	if !ok {
 		return false
 	}
 	c.mu.Lock()

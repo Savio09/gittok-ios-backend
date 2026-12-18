@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -25,6 +26,7 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/feed"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/recording"
+	"github.com/Savio09/gittok-ios-backend/internal/store"
 	"github.com/Savio09/gittok-ios-backend/internal/telemetry"
 	"github.com/Savio09/gittok-ios-backend/internal/walkthrough"
 )
@@ -45,14 +47,21 @@ type serverApplication struct {
 	server           *http.Server
 	scheduler        *githubclient.Scheduler
 	closeWalkthrough func(context.Context) error
+	db               *store.PostgresStore
 }
 
 func (a *serverApplication) close(ctx context.Context) error {
 	if err := a.closeWalkthrough(ctx); err != nil {
+		if a.db != nil {
+			a.db.Close()
+		}
 		return err
 	}
 	// This refuses new scheduling; it is not a join of cancelled preview I/O.
 	a.scheduler.Close()
+	if a.db != nil {
+		a.db.Close()
+	}
 	return nil
 }
 func serveApplication(cfg config.Config) error {
@@ -96,9 +105,21 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 			scheduler.Close()
 		}
 	}()
+	var db *store.PostgresStore
+	if cfg.DatabaseURL != "" {
+		db, err = store.Open(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return nil, fmt.Errorf("database startup: %w", err)
+		}
+		defer func() {
+			if err != nil {
+				db.Close()
+			}
+		}()
+	}
 	// The scheduler is bound last so injected clients cannot replace ownership.
 	opts.github = append(append([]githubclient.Option(nil), opts.github...), githubclient.WithScheduler(scheduler), githubclient.WithHTTPDiagnostics(logger))
-	preview, err := previewService(ctx, cfg, opts.github...)
+	preview, err := previewServiceWithStore(ctx, cfg, db, opts.github...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,9 +133,23 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, err
 	}
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouter(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
-	log.Printf("gittok: previews: %s; walkthrough mode: %s", preview.description, mode)
-	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close}, nil
+	var accounts AccountStore
+	var dbPing func(context.Context) error
+	persistence := "disk"
+	if db != nil {
+		accounts = db
+		dbPing = db.Ping
+		persistence = "postgres"
+	}
+	caps := capabilitiesConfig{
+		AuthEnabled:         cfg.Auth.Enabled(),
+		Persistence:         persistence,
+		WalkthroughsEnabled: mode != config.WalkthroughDisabled,
+		GitHubOAuthEnabled:  false,
+	}
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAccounts(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, dbPing, accounts, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
+	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
 
 // run starts srv and blocks until an interrupt or terminate signal arrives,
@@ -170,6 +205,10 @@ func newAuthenticatedRouter(feedSvc interface{ Handler() http.HandlerFunc }, pre
 // newObservedRouter keeps the diagnostic route allowlist tied to registrations.
 // A nil logger leaves diagnostics off for callers using the plain test router.
 func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterWithAccounts(logger, feedSvc, previewSvc, verifier, isReady, nil, nil, capabilitiesConfig{Persistence: "disk"}, storyHandlers...)
+}
+
+func newObservedRouterWithAccounts(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, caps capabilitiesConfig, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -177,24 +216,45 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 		patterns = append(patterns, pattern)
 	}
 	handle("GET /healthz", http.HandlerFunc(handleHealthz))
-	if isReady != nil {
+	if isReady != nil || dbPing != nil {
 		handle("GET /readyz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
-			status, body := http.StatusOK, `{"status":"ready"}`
-			if !isReady() {
-				status, body = http.StatusServiceUnavailable, `{"status":"unavailable"}`
+			ready := isReady == nil || isReady()
+			dbState := "disabled"
+			if dbPing != nil {
+				pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				err := dbPing(pingCtx)
+				cancel()
+				if err != nil {
+					ready = false
+					dbState = "down"
+				} else {
+					dbState = "ok"
+				}
+			}
+			status := http.StatusOK
+			state := "ready"
+			if !ready {
+				status = http.StatusServiceUnavailable
+				state = "unavailable"
 			}
 			w.WriteHeader(status)
 			if r.Method != http.MethodHead {
-				_, _ = w.Write([]byte(body))
+				if dbPing == nil {
+					_, _ = w.Write([]byte(`{"status":"` + state + `"}`))
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": state, "db": dbState})
+				}
 			}
 		}))
 	}
+	handle("GET /v1/capabilities", verifier.Optional(handleCapabilities(caps)))
+	handle("GET /v1/me", verifier.Require(handleMe(accounts)))
 	if feedSvc != nil {
-		handle("GET /v1/feed", feedSvc.Handler())
+		handle("GET /v1/feed", verifier.Optional(feedSvc.Handler()))
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {
-			handle("GET /v1/repos/search", searchSvc.SearchHandler())
+			handle("GET /v1/repos/search", verifier.Optional(searchSvc.SearchHandler()))
 		}
 	}
 	if previewSvc.RecordingsEnabled() {
@@ -236,6 +296,10 @@ type configuredPreview struct {
 // rejected one is an error, never a fallback to anonymous access. The returned
 // description of the operating mode never contains the credential.
 func previewService(ctx context.Context, cfg config.Config, opts ...githubclient.Option) (configuredPreview, error) {
+	return previewServiceWithStore(ctx, cfg, nil, opts...)
+}
+
+func previewServiceWithStore(ctx context.Context, cfg config.Config, db *store.PostgresStore, opts ...githubclient.Option) (configuredPreview, error) {
 	dir, err := cfg.ValidatedPreviewCacheDir()
 	if err != nil {
 		return configuredPreview{}, err
@@ -263,11 +327,20 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	}
 	limits := analysis.DefaultCacheLimits()
 	limits.TTL = cfg.PreviewCacheTTL
-	cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)
-	if err != nil {
-		return configuredPreview{}, fmt.Errorf("preview cache: %w", err)
+	cacheDesc := ""
+	if db != nil {
+		if err := svc.UsePersistentCache(db, limits, time.Now); err != nil {
+			return configuredPreview{}, fmt.Errorf("persistent preview cache: %w", err)
+		}
+		cacheDesc = fmt.Sprintf("postgres, TTL %s", limits.TTL)
+	} else {
+		cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)
+		if err != nil {
+			return configuredPreview{}, fmt.Errorf("preview cache: %w", err)
+		}
+		svc.UseCache(cache)
+		cacheDesc = fmt.Sprintf("%s, TTL %s, %d entries / %d MiB", dir, limits.TTL, limits.MaxEntries, limits.MaxBytes>>20)
 	}
-	svc.UseCache(cache)
 	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
 	if dir := os.Getenv("GITTOK_READER_DIR"); dir != "" {
 		if !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() {
@@ -301,7 +374,7 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	if client.Mode() == "anonymous" {
 		access = "anonymous GitHub access (60 requests/hour per outbound IP, shared on hosted platforms; set GITHUB_PUBLIC_TOKEN before a demo)"
 	}
-	return configuredPreview{service: svc, sourcePolicy: policy, limits: analysisLimits, description: fmt.Sprintf("%s; analysis %s, %d files / %d API attempts; cache %s, TTL %s, %d entries / %d MiB", access, analysisLimits.Timeout, analysisLimits.MaxFiles, analysisLimits.MaxAPICalls, dir, limits.TTL, limits.MaxEntries, limits.MaxBytes>>20)}, nil
+	return configuredPreview{service: svc, sourcePolicy: policy, limits: analysisLimits, description: fmt.Sprintf("%s; analysis %s, %d files / %d API attempts; cache %s", access, analysisLimits.Timeout, analysisLimits.MaxFiles, analysisLimits.MaxAPICalls, cacheDesc)}, nil
 }
 
 // handleHealthz reports that the process is up and able to serve requests.

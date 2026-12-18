@@ -1,16 +1,30 @@
+databases:
+  - name: gittok-db
+    plan: basic-256mb
+    databaseName: gittok
+    user: gittok
+
 services:
   - type: web
     name: gittok-api-staging
     runtime: go
-    plan: free
+    plan: starter
     branch: main
     autoDeployTrigger: checksPass
     buildCommand: go build -mod=readonly -trimpath -o bin/gittok ./cmd/server
     startCommand: ./bin/gittok
-    healthCheckPath: /healthz
+    healthCheckPath: /readyz
     envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: gittok-db
+          property: connectionString
       - key: GITHUB_PUBLIC_TOKEN
         sync: false
+      - key: CLERK_ISSUER
+        sync: false
+      - key: CLERK_ALLOW_MISSING_AZP
+        value: "true"
       - key: WALKTHROUGH_MODE
         value: disabled
       - key: SOURCE_TRACE_DIR

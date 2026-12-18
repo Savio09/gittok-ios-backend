@@ -91,8 +91,8 @@ type Service struct {
 	timeout              time.Duration
 	limits               Limits
 	publicOnly           bool
-	cache                *PreviewCache // public services only
-	flights              *group        // coalescing and admission, when enabled
+	cache                previewCacheStore // public services only
+	flights              *group            // coalescing and admission, when enabled
 
 	cacheDiagnostics *slog.Logger // startup configuration only
 
@@ -103,7 +103,11 @@ type Service struct {
 // service that is not public-only, whose results are never stored.
 func (s *Service) UseCache(c *PreviewCache) *Service {
 	if s.publicOnly {
-		s.cache = c
+		if c == nil {
+			s.cache = nil
+		} else {
+			s.cache = c
+		}
 	}
 	return s
 }

@@ -1,0 +1,66 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const schemaMigrations = `
+CREATE TABLE IF NOT EXISTS users (
+	principal_id TEXT PRIMARY KEY,
+	auth_provider TEXT NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS preview_cache (
+	cache_key TEXT PRIMARY KEY,
+	repo_id BIGINT NOT NULL,
+	owner TEXT NOT NULL,
+	name TEXT NOT NULL,
+	builder_version INT NOT NULL,
+	commit_sha TEXT NOT NULL,
+	captured_at TIMESTAMPTZ NOT NULL,
+	expires_at TIMESTAMPTZ NOT NULL,
+	envelope_json BYTEA NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_preview_cache_expires ON preview_cache (expires_at);
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+	principal_id TEXT PRIMARY KEY REFERENCES users(principal_id) ON DELETE CASCADE,
+	schema_version INT NOT NULL DEFAULT 1,
+	profile_json JSONB NOT NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS saved_repositories (
+	principal_id TEXT NOT NULL REFERENCES users(principal_id) ON DELETE CASCADE,
+	repo_id BIGINT NOT NULL,
+	slug TEXT NOT NULL,
+	snapshot_json JSONB NOT NULL,
+	saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (principal_id, repo_id)
+);
+
+CREATE TABLE IF NOT EXISTS triage_events (
+	id BIGSERIAL PRIMARY KEY,
+	principal_id TEXT NOT NULL REFERENCES users(principal_id) ON DELETE CASCADE,
+	repo_id BIGINT NOT NULL,
+	slug TEXT NOT NULL,
+	action TEXT NOT NULL,
+	reasons JSONB,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_triage_events_principal_created ON triage_events (principal_id, created_at DESC);
+`
+
+func migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	if _, err := pool.Exec(ctx, schemaMigrations); err != nil {
+		return fmt.Errorf("apply database migrations: %w", err)
+	}
+	return nil
+}
