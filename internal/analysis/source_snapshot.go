@@ -24,7 +24,7 @@ const maxSourceSnapshotBytes = 512 << 10
 const sourceSnapshotVersion = 1
 
 // Bump when selection, interpretation, or retained-source safety policy changes.
-const sourceSnapshotPolicyVersion = 4
+const sourceSnapshotPolicyVersion = 5
 
 var ErrSourceSnapshot = errors.New("analysis: invalid or incompatible source snapshot")
 

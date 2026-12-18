@@ -74,6 +74,11 @@ func readmeEvidence(f SourceFile) (purpose, example Witness) {
 			for b > a && text(b-1) == "" {
 				b--
 			}
+			// Check the whole block before selecting a shorter passage. Never
+			// promote an installer just because it contains command flags.
+			if a >= b || setupBlock(f.Content[offsets[a]:offsets[b]]) {
+				continue
+			}
 			// Prefer a complete interactive example with its printed result.
 			// Subscribing a listener without showing the event is only setup.
 			for j := a; j < b; j++ {
@@ -199,4 +204,33 @@ func usageScore(sample string) int {
 		}
 	}
 	return score
+}
+
+// An installation or deployment recipe belongs outside the behavior example.
+// No excerpt is a command recommendation or permission to run repository code.
+func setupBlock(block string) bool {
+	for _, line := range strings.Split(strings.ToLower(block), "\n") {
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "$ "))
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		for _, prefix := range []string{
+			"sudo ", "rm ", "chmod ", "chown ", "git clone ", "git checkout ", "cd ", "source ", "export ",
+			"docker run ", "docker compose ", "docker-compose ", "docker build ", "kubectl ", "wget ",
+			"bash ", "sh ", "brew ", "apt ", "apt-get ", "pnpm add ", "yarn add ", "cargo add ", "go get ",
+		} {
+			if strings.HasPrefix(t, prefix) {
+				return true
+			}
+		}
+		for _, part := range []string{" install ", " -m venv ", "/install.sh", "| sh", "|sh", "| bash", "|bash", "| sudo", "<(", "$(", "--privileged", "--security-opt", "_api_key", "_token="} {
+			if strings.Contains(t, part) {
+				return true
+			}
+		}
+		if strings.HasPrefix(t, "curl ") && (strings.ContainsAny(t, "|>\\") || strings.Contains(t, " -o ")) {
+			return true
+		}
+	}
+	return false
 }

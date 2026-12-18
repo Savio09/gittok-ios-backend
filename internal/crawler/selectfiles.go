@@ -36,12 +36,15 @@ type SelectionBudget struct {
 	MaxSource  int
 	MaxPerBase int
 	MaxEntry   int
+	// ReserveReadme protects a project overview from nested manifests.
+	// A zero value retains the manifest-first acquisition policy.
+	ReserveReadme bool
 }
 
 // DefaultSelectionBudget is the bound used for ingesting a repo for analysis.
 // The values match the caps the evidencepack command was tuned with.
 func DefaultSelectionBudget() SelectionBudget {
-	return SelectionBudget{MaxFiles: 16, MaxSource: 6, MaxPerBase: 3, MaxEntry: 4}
+	return SelectionBudget{MaxFiles: 16, MaxSource: 6, MaxPerBase: 3, MaxEntry: 4, ReserveReadme: true}
 }
 
 // SelectFiles ranks a repository's file tree by how much project signal each
@@ -225,6 +228,17 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 	}
 	if best >= 0 {
 		take(best)
+	}
+	// A workspace can have hundreds of nested manifests. Preserve one
+	// root project description after the existing entry and guide guarantees.
+	// Leave space for a component manifest in very small inspections.
+	if budget.ReserveReadme && (budget.MaxFiles <= 0 || budget.MaxFiles-count >= 2) {
+		for i, c := range cands {
+			if c.depth == 0 && isReadme(c.Path) && pathCounts[c.Path] == 1 && !c.supporting {
+				take(i)
+				break
+			}
+		}
 	}
 	// Fill the remaining budget with the best of the rest.
 	for i := range cands {
