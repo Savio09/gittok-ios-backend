@@ -14,7 +14,7 @@ Usage: scripts/source_index/run-local.sh
   .local/lessons/venv/bin/python -m pip install --only-binary=:all: --no-deps --require-hashes -r scripts/source_index/requirements.txt
 
 Set GITTOK_BASE_URL=http://127.0.0.1:18863 in the Xcode simulator Run scheme.
-Open Discover → Learn → Open a GitHub repository and enter a public Python project.
+Open Discover → Search → Open a GitHub repository and enter a public Python project.
 Overrides: GITTOK_INDEX_DATA (state), GITTOK_INDEX_PYTHON (venv Python), PORT.
 USAGE
 }

@@ -74,8 +74,35 @@ func readmeEvidence(f SourceFile) (purpose, example Witness) {
 			for b > a && text(b-1) == "" {
 				b--
 			}
-			// Long tutorials often contain several examples. Show the first
-			// operation and its result together, within the excerpt budget.
+			// Prefer a complete interactive example with its printed result.
+			// Subscribing a listener without showing the event is only setup.
+			for j := a; j < b; j++ {
+				if !strings.HasPrefix(text(j), ">>> ") || !strings.Contains(text(j), "(") {
+					continue
+				}
+				k := j + 1
+				for k < b && strings.HasPrefix(text(k), "...") {
+					k++
+				}
+				if k == b || text(k) == "" || strings.HasPrefix(text(k), ">>>") ||
+					strings.HasPrefix(text(k), "<") || strings.HasPrefix(text(k), "Traceback") {
+					continue
+				}
+				end := k + 1
+				for end < b && text(end) != "" && !strings.HasPrefix(text(end), ">>>") {
+					end++
+				}
+				start := j
+				// Include nearby assignments referenced by the expression, but
+				// stop at the preceding paragraph or unrelated output.
+				for start > a && end-start < 10 && strings.HasPrefix(text(start-1), ">>> ") {
+					start--
+				}
+				if end-start <= 10 && usageScore(lines[j]) > 0 && span(start, end, "readme.example").Quote != "" {
+					a, b = start, end
+					break
+				}
+			}
 			if b-a > 10 && usageScore(f.Content[offsets[a]:offsets[a+5]]) == 0 {
 				// Find the operation after a long preamble of imports.
 				for a < b && usageScore(lines[a]) == 0 {
@@ -83,7 +110,19 @@ func readmeEvidence(f SourceFile) (purpose, example Witness) {
 				}
 			}
 			end := min(b, a+10)
-			for j := a + 1; j < end; j++ {
+			definition := ""
+			for j := a; j < end; j++ {
+				if name, ok := strings.CutPrefix(text(j), "def "); ok {
+					definition, _, _ = strings.Cut(name, "(")
+					continue
+				}
+				if definition != "" {
+					if strings.Contains(text(j), "("+definition+")") && usageScore(lines[j]) > 0 {
+						end = j + 1
+						break
+					}
+					continue
+				}
 				if j-a >= 3 && text(j) == "" && usageScore(f.Content[offsets[a]:offsets[j]]) > 0 {
 					end = j
 					break
