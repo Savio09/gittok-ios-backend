@@ -209,11 +209,65 @@ type RepoPreview struct {
 	GitHubURL    string       `json:"github_url"`
 	License      string       `json:"license,omitempty"`
 
-	Media    *Media    `json:"media,omitempty"`
-	Signals  []Signal  `json:"signals,omitempty"`
-	Metrics  []Metric  `json:"metrics,omitempty"`
-	Fit      *Fit      `json:"fit,omitempty"`
-	Sections []Section `json:"sections,omitempty"`
+	Media        *Media                 `json:"media,omitempty"`
+	Signals      []Signal               `json:"signals,omitempty"`
+	Metrics      []Metric               `json:"metrics,omitempty"`
+	Fit          *Fit                   `json:"fit,omitempty"`
+	Readiness    *ContributionReadiness `json:"readiness,omitempty"`
+	SetupSummary *SetupSummary          `json:"setup_summary,omitempty"`
+	Sections     []Section              `json:"sections,omitempty"`
+}
+
+// ReadinessStatus summarizes whether a repository appears contributor-ready
+// based strictly on observed metadata and/or source evidence.
+type ReadinessStatus string
+
+const (
+	ReadinessReady      ReadinessStatus = "ready"
+	ReadinessPartial    ReadinessStatus = "partial"
+	ReadinessUnverified ReadinessStatus = "unverified"
+)
+
+// ReadinessState is the evidence outcome for a single readiness signal.
+type ReadinessState string
+
+const (
+	ReadinessPass    ReadinessState = "pass"
+	ReadinessCaution ReadinessState = "caution"
+	ReadinessUnknown ReadinessState = "unknown"
+)
+
+// ReadinessBasis records whether a readiness signal came from GitHub metadata
+// or from commit-pinned source inspection.
+type ReadinessBasis string
+
+const (
+	ReadinessBasisMetadata ReadinessBasis = "metadata"
+	ReadinessBasisSource   ReadinessBasis = "source"
+)
+
+// ReadinessSignal is a single "Ready to Contribute?" indicator rendered on a card.
+type ReadinessSignal struct {
+	Key   string         `json:"key"`
+	Label string         `json:"label"`
+	State ReadinessState `json:"state"`
+	Basis ReadinessBasis `json:"basis"`
+}
+
+// ContributionReadiness aggregates honest contributor-readiness cues for a repo.
+type ContributionReadiness struct {
+	Status  ReadinessStatus   `json:"status"`
+	Signals []ReadinessSignal `json:"signals"`
+}
+
+// SetupSummary is a compact, evidence-backed summary of how to get started
+// locally, derived strictly from commit-pinned setup steps or manifest claims.
+type SetupSummary struct {
+	Runtime      string       `json:"runtime,omitempty"`
+	Command      string       `json:"command,omitempty"`
+	Burden       string       `json:"burden,omitempty"`
+	EvidenceMode EvidenceMode `json:"evidence_mode"`
+	SourceRef    string       `json:"source_ref,omitempty"`
 }
 
 // SetupStep is a specific upstream declaration, never a result of execution.

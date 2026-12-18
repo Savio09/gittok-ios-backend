@@ -76,6 +76,9 @@ func (s *Service) Handler() http.Handler {
 			}
 			return
 		}
+		if p.SetupSummary == nil {
+			p.SetupSummary = preview.SummarizeSetupFromPreview(&p)
+		}
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }

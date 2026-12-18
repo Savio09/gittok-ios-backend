@@ -147,7 +147,9 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		WalkthroughsEnabled: mode != config.WalkthroughDisabled,
 		GitHubOAuthEnabled:  false,
 	}
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAccounts(logger, feed.NewPublicDiscoveryService(discovery, 10*time.Minute), preview.service, verifier, stories.isReady, dbPing, accounts, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	feedSvc := feed.NewPublicDiscoveryService(discovery, 10*time.Minute)
+	feedSvc.UseCuratedCatalog(discovery, db, preview.service)
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAccounts(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }

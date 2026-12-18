@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/preview"
+	"github.com/Savio09/gittok-ios-backend/internal/store"
 )
 
 // EnvelopeStore is the minimal persistence contract satisfied by *store.PostgresStore
@@ -92,4 +94,43 @@ func (c *DBPreviewCache) source(identity SourceIdentity, policy string) (SourceS
 		return SourceSnapshot{}, false
 	}
 	return e.snapshot, true
+}
+
+// BatchEnvelopeStore is an optional extension of EnvelopeStore for single-query
+// feed hydration without per-card lookups.
+type BatchEnvelopeStore interface {
+	GetLatestPreviewEnvelopesByRepoIDs(ctx context.Context, repoIDs []int64, builderVersion int, now time.Time) (map[int64]store.PreviewEnvelopeRow, error)
+}
+
+// CachedPreviewsByRepoIDs returns verified, unexpired cached previews for the
+// requested repository IDs using the exact same SHA-256 envelope decoder as
+// single-preview lookups. Never triggers GitHub I/O.
+func (s *Service) CachedPreviewsByRepoIDs(ctx context.Context, repoIDs []int64) map[int64]apimodel.RepoPreview {
+	if s == nil || len(repoIDs) == 0 {
+		return nil
+	}
+	dbc, ok := s.cache.(*DBPreviewCache)
+	if !ok || dbc == nil {
+		return nil
+	}
+	batchStore, ok := dbc.store.(BatchEnvelopeStore)
+	if !ok {
+		return nil
+	}
+	opCtx, cancel := context.WithTimeout(ctx, dbCacheOpTimeout)
+	defer cancel()
+	now := dbc.now()
+	rowsByID, err := batchStore.GetLatestPreviewEnvelopesByRepoIDs(opCtx, repoIDs, preview.BuilderVersion, now)
+	if err != nil || len(rowsByID) == 0 {
+		return nil
+	}
+	out := make(map[int64]apimodel.RepoPreview, len(rowsByID))
+	for repoID, row := range rowsByID {
+		e, err := decodeCacheEnvelope(row.CacheKey, row.Envelope, dbc.limits)
+		if err != nil || e.Version != preview.BuilderVersion || e.RepoID != repoID || !now.Before(e.Expires) {
+			continue
+		}
+		out[repoID] = e.Preview
+	}
+	return out
 }

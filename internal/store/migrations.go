@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS triage_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_triage_events_principal_created ON triage_events (principal_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS catalog_repositories (
+	repo_id BIGINT PRIMARY KEY,
+	slug TEXT NOT NULL UNIQUE,
+	track TEXT NOT NULL,
+	sort_order INT NOT NULL DEFAULT 0,
+	repo_json JSONB NOT NULL,
+	refreshed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_catalog_repositories_track_order ON catalog_repositories (track, sort_order ASC);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {

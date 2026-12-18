@@ -5,6 +5,7 @@ package apimodel
 // page. Ordering is the backend's job (public discovery now, personalized later); the
 // app renders items in the order given.
 type Feed struct {
+	Subtitle   string        `json:"subtitle,omitempty"`
 	Items      []RepoPreview `json:"items"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 }

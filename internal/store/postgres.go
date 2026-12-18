@@ -21,6 +21,22 @@ type UserAccount struct {
 	SavedCount   int       `json:"saved_count"`
 }
 
+// CatalogRecord is a persisted curated or active OSS repository metadata row.
+type CatalogRecord struct {
+	RepoID      int64
+	Slug        string
+	Track       string
+	SortOrder   int
+	RepoJSON    []byte
+	RefreshedAt time.Time
+}
+
+// PreviewEnvelopeRow pairs a preview_cache key with its raw canonical envelope.
+type PreviewEnvelopeRow struct {
+	CacheKey string
+	Envelope []byte
+}
+
 // PostgresStore wraps a bounded pgxpool.Pool and applies idempotent migrations on Open.
 type PostgresStore struct {
 	pool *pgxpool.Pool
@@ -176,4 +192,106 @@ func (s *PostgresStore) PruneExpiredPreviews(ctx context.Context, now time.Time)
 		return fmt.Errorf("prune expired previews: %w", err)
 	}
 	return nil
+}
+
+// GetLatestPreviewEnvelopesByRepoIDs batch-fetches unexpired preview cache
+// envelopes for a set of repository IDs in a single SQL query.
+func (s *PostgresStore) GetLatestPreviewEnvelopesByRepoIDs(ctx context.Context, repoIDs []int64, builderVersion int, now time.Time) (map[int64]PreviewEnvelopeRow, error) {
+	if s == nil || s.pool == nil || len(repoIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (repo_id) repo_id, cache_key, envelope_json
+		FROM preview_cache
+		WHERE repo_id = ANY($1)
+		  AND builder_version = $2
+		  AND expires_at > $3
+		ORDER BY repo_id, captured_at DESC
+	`, repoIDs, builderVersion, now.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("batch get preview envelopes: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]PreviewEnvelopeRow, len(repoIDs))
+	for rows.Next() {
+		var id int64
+		var row PreviewEnvelopeRow
+		if err := rows.Scan(&id, &row.CacheKey, &row.Envelope); err != nil {
+			return nil, fmt.Errorf("scan preview envelope: %w", err)
+		}
+		out[id] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate preview envelopes: %w", err)
+	}
+	return out, nil
+}
+
+// UpsertCatalogRepositories persists refreshed catalog repository metadata.
+func (s *PostgresStore) UpsertCatalogRepositories(ctx context.Context, track string, records []CatalogRecord) error {
+	if s == nil || s.pool == nil || track == "" || len(records) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, r := range records {
+		if r.RepoID <= 0 || r.Slug == "" || len(r.RepoJSON) == 0 {
+			continue
+		}
+		refreshed := r.RefreshedAt.UTC()
+		if refreshed.IsZero() {
+			refreshed = time.Now().UTC()
+		}
+		batch.Queue(`
+			INSERT INTO catalog_repositories (repo_id, slug, track, sort_order, repo_json, refreshed_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (repo_id) DO UPDATE SET
+				slug = EXCLUDED.slug,
+				track = EXCLUDED.track,
+				sort_order = EXCLUDED.sort_order,
+				repo_json = EXCLUDED.repo_json,
+				refreshed_at = EXCLUDED.refreshed_at
+		`, r.RepoID, r.Slug, track, r.SortOrder, r.RepoJSON, refreshed)
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("upsert catalog repository: %w", err)
+		}
+	}
+	return nil
+}
+
+// ListCatalogRepositories returns fresh catalog rows for a track ordered by sort_order.
+func (s *PostgresStore) ListCatalogRepositories(ctx context.Context, track string, maxAge time.Duration) ([]CatalogRecord, error) {
+	if s == nil || s.pool == nil || track == "" {
+		return nil, nil
+	}
+	cutoff := time.Now().UTC().Add(-maxAge)
+	rows, err := s.pool.Query(ctx, `
+		SELECT repo_id, slug, track, sort_order, repo_json, refreshed_at
+		FROM catalog_repositories
+		WHERE track = $1 AND refreshed_at >= $2
+		ORDER BY sort_order ASC, repo_id ASC
+	`, track, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("list catalog repositories: %w", err)
+	}
+	defer rows.Close()
+	var out []CatalogRecord
+	for rows.Next() {
+		var r CatalogRecord
+		if err := rows.Scan(&r.RepoID, &r.Slug, &r.Track, &r.SortOrder, &r.RepoJSON, &r.RefreshedAt); err != nil {
+			return nil, fmt.Errorf("scan catalog repository: %w", err)
+		}
+		r.RefreshedAt = r.RefreshedAt.UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate catalog repositories: %w", err)
+	}
+	return out, nil
 }
