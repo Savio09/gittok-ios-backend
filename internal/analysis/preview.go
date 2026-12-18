@@ -28,7 +28,7 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		}
 		p, err := s.render(ctx, a)
 		if err == nil && a.Inspection.Revision.Resolved {
-			s.attachIndexedSetup(ctx, &p, a.Inspection.Revision.Ref)
+			s.attachPreviewGuidance(ctx, &p, a.Inspection.Revision.Ref)
 		}
 		return p, err
 	}
@@ -92,12 +92,14 @@ func (s *Service) Preview(ctx context.Context, owner, name string) (apimodel.Rep
 		source, _ = a.SourceSnapshot()
 		immediate = p.SetupGuide
 		if a.Inspection.Revision.Resolved {
-			s.attachIndexedSetup(ctx, &p, commit)
+			s.attachPreviewGuidance(ctx, &p, commit)
 		}
 		return p, cacheable && a.Outcome.Cacheable() && bounded.Err() == nil, nil
 	}
 	store := func(p apimodel.RepoPreview) {
 		p.SetupGuide = immediate
+		p.RepositoryNotes = nil
+		p.ReaderPending = false
 		p.Recording = nil
 		p.SourceTrace = nil
 		p.IndexRevision = ""
@@ -147,7 +149,7 @@ func (s *Service) cachedPreview(ctx context.Context, key CacheKey) (apimodel.Rep
 	entry, ok := s.cache.getEntry(key)
 	if ok {
 		s.attachPreviewEvidence(&entry.Preview, entry.Commit, entry.snapshot)
-		s.attachIndexedSetup(ctx, &entry.Preview, entry.Commit)
+		s.attachPreviewGuidance(ctx, &entry.Preview, entry.Commit)
 	}
 	return entry.Preview, ok
 }

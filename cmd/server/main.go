@@ -269,6 +269,12 @@ func previewService(ctx context.Context, cfg config.Config, opts ...githubclient
 	}
 	svc.UseCache(cache)
 	svc.UseSourceTraces(os.Getenv("SOURCE_TRACE_DIR"))
+	if dir := os.Getenv("GITTOK_READER_DIR"); dir != "" {
+		if !net.ParseIP(os.Getenv("BIND_HOST")).IsLoopback() {
+			return configuredPreview{}, errors.New("repository reader requires a loopback bind")
+		}
+		svc.UseRepositoryReader(dir)
+	}
 	dirCapture, reviewer := os.Getenv("RUNTIME_CAPTURE_DIR"), os.Getenv("RUNTIME_REVIEW_PUBLIC_KEY")
 	if dirCapture != "" || reviewer != "" {
 		localReview := os.Getenv("RUNTIME_LOCAL_REVIEW") == "true"

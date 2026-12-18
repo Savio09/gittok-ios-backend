@@ -184,11 +184,13 @@ type SourceContext struct {
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
-	SetupGuide    []SetupStep    `json:"setup_guide,omitempty"`
-	Recording     *Recording     `json:"recording,omitempty"`
-	IndexRevision string         `json:"index_revision,omitempty"`
-	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
-	SourceContext *SourceContext `json:"source_context,omitempty"`
+	RepositoryNotes []RepositoryNote `json:"repository_notes,omitempty"`
+	ReaderPending   bool             `json:"reader_pending,omitempty"`
+	SetupGuide      []SetupStep      `json:"setup_guide,omitempty"`
+	Recording       *Recording       `json:"recording,omitempty"`
+	IndexRevision   string           `json:"index_revision,omitempty"`
+	SourceTrace     *SourceTrace     `json:"source_trace,omitempty"`
+	SourceContext   *SourceContext   `json:"source_context,omitempty"`
 	// Presentation marks an accepted story separately from a source report.
 	Presentation string   `json:"presentation,omitempty"`
 	ID           string   `json:"id"`
@@ -221,5 +223,13 @@ type SetupStep struct {
 	Kind    string `json:"kind"`
 	Text    string `json:"text"`
 	Windows string `json:"windows,omitempty"`
+	Source  Source `json:"source"`
+}
+
+// RepositoryNote is a model interpretation, independent of deterministic claims.
+type RepositoryNote struct {
+	Kind    string `json:"kind"`
+	Summary string `json:"summary"`
+	Model   string `json:"model"`
 	Source  Source `json:"source"`
 }

@@ -43,10 +43,14 @@ func (s *Service) attachIndexedSetup(ctx context.Context, p *apimodel.RepoPrevie
 		(doc.Origin != "sandbox_static" && doc.Origin != "local_static") || len(doc.Documents) > 12 {
 		return
 	}
+	mergeSetup(ctx, p, commit, doc.Origin, doc.Documents, 128<<10)
+}
+
+func mergeSetup(ctx context.Context, p *apimodel.RepoPreview, commit, origin string, documents map[string]string, remaining int) {
 	in := preview.Input{Repo: githubclient.Repo{Owner: p.Owner, Name: p.Name, FullName: p.Slug}}
 	in.Inspection.Revision = crawler.Revision{Ref: commit, Resolved: true}
-	remaining := 128 << 10
-	for path, content := range doc.Documents {
+
+	for path, content := range documents {
 		remaining -= len(content)
 		if remaining < 0 || !validTracePath(path) {
 			return
@@ -58,7 +62,7 @@ func (s *Service) attachIndexedSetup(ctx context.Context, p *apimodel.RepoPrevie
 		return
 	}
 	for i := range extra {
-		extra[i].Origin = doc.Origin
+		extra[i].Origin = origin
 	}
 	p.SetupGuide = preview.SelectSetup(append(extra, p.SetupGuide...))
 }

@@ -85,6 +85,7 @@ type Service struct {
 	localRecordingReview bool
 	recordings           *recording.Store
 	traceDir             string
+	readerDir            string
 	indexSocket          string
 	github               GitHub
 	timeout              time.Duration
