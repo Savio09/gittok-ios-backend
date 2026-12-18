@@ -145,11 +145,16 @@ func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
 // Operator-published traces and the on-demand worker take precedence.
 func (s *Service) attachPreviewEvidence(p *apimodel.RepoPreview, commit string, snapshot SourceSnapshot) {
 	s.attachEvidence(p, commit)
-	if !s.publicOnly || p.SourceTrace != nil || p.IndexRevision != "" || p.Recording != nil || p.Language != "JavaScript" {
+	if !s.publicOnly || p.SourceTrace != nil || p.IndexRevision != "" || p.Recording != nil {
 		return
 	}
 	in, err := snapshot.PreviewInput()
 	if err == nil && in.Inspection.Revision.Ref == commit {
-		p.SourceTrace = preview.ExampleTrace(in, *p)
+		if p.Language == "JavaScript" {
+			p.SourceTrace = preview.ExampleTrace(in, *p)
+		}
+		if p.SourceTrace == nil {
+			p.SourceTrace = preview.SourcePair(in, *p)
+		}
 	}
 }
