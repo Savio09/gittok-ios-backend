@@ -34,13 +34,35 @@
           "source": {
             "kind": "file",
             "ref": "ui/README.md",
-            "lines": "1-2",
-            "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/ui/README.md#L1-L2"
+            "lines": "4-4",
+            "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/ui/README.md#L4-L4"
           },
-          "excerpt": "PocketBase Superuser dashboard UI\n======================================================================",
-          "explanation": "\"ui/README.md\" states: \"PocketBase Superuser dashboard UI\\n======================================================================\".",
+          "excerpt": "This is the PocketBase Superuser dashboard UI (built with Shablon and Vite).",
+          "explanation": "\"ui/README.md\" states: \"This is the PocketBase Superuser dashboard UI (built with Shablon and Vite).\".",
           "supports": "An attributed documentation passage in component \"ui\".",
           "limit": "Repository documentation is an author statement; its described behavior was not verified.",
+          "evidence_status": "supported",
+          "confidence": "confident"
+        }
+      ],
+      "evidence_mode": "not_executed"
+    },
+    {
+      "kind": "how",
+      "title": "Inspected source constructs",
+      "claims": [
+        {
+          "label": "Usage example",
+          "source": {
+            "kind": "file",
+            "ref": "README.md",
+            "lines": "70-76",
+            "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/README.md#L70-L76"
+          },
+          "excerpt": "        app := pocketbase.New()\n\n        app.OnServe().BindFunc(func(se *core.ServeEvent) error {\n            // registers new \"GET /hello\" route\n            se.Router.GET(\"/hello\", func(re *core.RequestEvent) error {\n                return re.String(200, \"Hello world!\")\n            })",
+          "explanation": "The project shows this example in its documentation.",
+          "supports": "A documented example of using the project.",
+          "limit": "Example from the authors. GitTok did not run it.",
           "evidence_status": "supported",
           "confidence": "confident"
         }

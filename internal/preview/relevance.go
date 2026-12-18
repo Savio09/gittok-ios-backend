@@ -235,7 +235,7 @@ func (r *ranker) place(f crawler.Fact, c *candidate) bool {
 		default:
 			c.tier = tierProduct
 		}
-	case crawler.FactReadme:
+	case crawler.FactReadme, crawler.FactExample:
 		c.readme = true
 		// Supporting documentation describes the product only when nothing
 		// else does.
