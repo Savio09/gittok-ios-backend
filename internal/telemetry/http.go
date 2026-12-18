@@ -25,6 +25,12 @@ func RequestID(ctx context.Context) string {
 // Request.Pattern alone is not safe: some ServeMux redirects put a raw path in it.
 // This wrapper serves the backend's non-streaming handlers, not hijacked sessions.
 func HTTP(logger *slog.Logger, next http.Handler, registeredPatterns ...string) http.Handler {
+	return HTTPWithMetrics(logger, nil, next, registeredPatterns...)
+}
+
+// HTTPWithMetrics logs each completed request and optionally records bounded
+// per-route counters in collector.
+func HTTPWithMetrics(logger *slog.Logger, collector *Collector, next http.Handler, registeredPatterns ...string) http.Handler {
 	patterns := make(map[string]struct{}, len(registeredPatterns))
 	for _, pattern := range registeredPatterns {
 		patterns[pattern] = struct{}{}
@@ -40,6 +46,7 @@ func HTTP(logger *slog.Logger, next http.Handler, registeredPatterns ...string) 
 		response := &responseWriter{ResponseWriter: w}
 		completed := false
 		defer func() {
+			elapsed := time.Since(started)
 			outcome := "panicked"
 			if completed {
 				outcome = "completed"
@@ -54,10 +61,13 @@ func HTTP(logger *slog.Logger, next http.Handler, registeredPatterns ...string) 
 			if _, ok := patterns[r.Pattern]; ok {
 				route = r.Pattern
 			}
-			logger.InfoContext(r.Context(), "http_request_completed",
-				"request_id", id, "method", boundedMethod(r.Method), "route", route,
-				"status", response.status, "bytes", response.bytes,
-				"duration_ms", float64(time.Since(started))/float64(time.Millisecond), "outcome", outcome)
+			collector.Record(route, response.status, elapsed)
+			if logger != nil {
+				logger.InfoContext(r.Context(), "http_request_completed",
+					"request_id", id, "method", boundedMethod(r.Method), "route", route,
+					"status", response.status, "bytes", response.bytes,
+					"duration_ms", float64(elapsed)/float64(time.Millisecond), "outcome", outcome)
+			}
 		}()
 		next.ServeHTTP(response, r)
 		completed = true

@@ -138,6 +138,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	var aiStore AIWalkthroughStore
 	var githubStore GitHubConnectionStore
 	var sandboxWorkerStore SandboxWorkerStore
+	var metricsStore OperationalMetricsStore
 	var dbPing func(context.Context) error
 	persistence := "disk"
 	if db != nil {
@@ -146,6 +147,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		aiStore = db
 		githubStore = db
 		sandboxWorkerStore = db
+		metricsStore = db
 		dbPing = db.Ping
 		persistence = "postgres"
 	}
@@ -175,7 +177,9 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	enhanceHandler := handleEnhanceWalkthrough(preview.service, cfg.AI, aiStore, nil)
 	githubOAuth := newGitHubOAuthService(cfg.GitHubOAuth, githubStore)
 	sandboxWorker := newSandboxWorkerHandler(cfg.Auth.OperatorToken, sandboxWorkerStore)
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithSandbox(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, sandboxWorker, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	httpMetrics := telemetry.NewCollector()
+	metricsHandler := handleInternalMetrics(sandboxWorker, metricsStore, httpMetrics, func() string { return cfg.AI.WindowID(time.Now().UTC()) })
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterFull(logger, httpMetrics, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, sandboxWorker, metricsHandler, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
@@ -253,6 +257,10 @@ func newObservedRouterWithFeatures(logger *slog.Logger, feedSvc interface{ Handl
 }
 
 func newObservedRouterWithSandbox(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, githubOAuth *githubOAuthService, sandboxWorker *sandboxWorkerHandler, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterFull(logger, nil, feedSvc, previewSvc, verifier, isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, sandboxWorker, nil, storyHandlers...)
+}
+
+func newObservedRouterFull(logger *slog.Logger, httpMetrics *telemetry.Collector, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, githubOAuth *githubOAuthService, sandboxWorker *sandboxWorkerHandler, metricsHandler http.Handler, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -311,6 +319,9 @@ func newObservedRouterWithSandbox(logger *slog.Logger, feedSvc interface{ Handle
 		handle("POST /v1/internal/sandbox/claim", sandboxWorker.handleClaim())
 		handle("POST /v1/internal/sandbox/complete", sandboxWorker.handleComplete())
 	}
+	if metricsHandler != nil {
+		handle("GET /v1/internal/metrics", metricsHandler)
+	}
 	if feedSvc != nil {
 		handle("GET /v1/feed", verifier.Optional(feedSvc.Handler()))
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {
@@ -340,8 +351,8 @@ func newObservedRouterWithSandbox(logger *slog.Logger, feedSvc interface{ Handle
 	}
 	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories))
 	handle("POST /v1/walkthroughs/{id}/successor-advice", verifier.Require(stories))
-	if logger != nil {
-		return telemetry.HTTP(logger, mux, patterns...)
+	if logger != nil || httpMetrics != nil {
+		return telemetry.HTTPWithMetrics(logger, httpMetrics, mux, patterns...)
 	}
 	return mux
 }

@@ -29,3 +29,21 @@ services:
         value: disabled
       - key: SOURCE_TRACE_DIR
         value: staging/source-traces
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_API_BASE_URL
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: AI_BUDGET_MICROS
+        sync: false
+      - key: SANDBOX_WORKER_TOKEN
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_ID
+        sync: false
+      - key: GITHUB_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_OAUTH_CALLBACK_URL
+        sync: false
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY
+        sync: false
