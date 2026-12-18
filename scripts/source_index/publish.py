@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from review import automatic_review, graph
+from setup_agent import inventory, verified_documents
 
 
 def evidence(step, node, key, next_key, index, tests):
@@ -126,14 +127,23 @@ def _publish_graph(index, repository, metadata, store, origin_kind, review=None)
     origin = git("remote", "get-url", "origin").decode().strip().removesuffix(".git")
     if origin.lower() != ("https://github.com/" + metadata["full_name"]).lower():
         raise ValueError("checkout origin differs from reviewed repository")
+    rows = git("ls-tree", "-rz", "--long", commit).split(b"\0")
     tree = {
         os.fsdecode(path): meta.split()[2].decode()
-        for row in git("ls-tree", "-rz", commit).split(b"\0")
+        for row in rows
         if row
         for meta, path in [row.split(b"\t", 1)]
     }
     if tree != {name: entry["blob"] for name, entry in index["files"].items()}:
         raise ValueError("index does not cover this commit tree")
+    # Setup is useful even for a repository without a teachable Python graph.
+    # Re-read the actual blobs from the host clone, never guest-supplied prose.
+    selected = index.get("setup_documents", [])
+    if selected:
+        docs = verified_documents(inventory(rows), selected, lambda oid: git("cat-file", "blob", oid))
+        payload = dict(repo_id=metadata["id"], slug=metadata["full_name"], commit=commit,
+                       origin=origin_kind, documents=docs)
+        atomic_json(store / "setup", f"{metadata['id']}-{commit}.json", payload)
     plan = read(review) if review else automatic_review(index, metadata)
     if (metadata["id"], metadata["full_name"], commit) != (
         plan["repo_id"], plan["slug"], plan["commit"]
@@ -209,12 +219,16 @@ def _publish_graph(index, repository, metadata, store, origin_kind, review=None)
     }
     if len(json.dumps(result, ensure_ascii=False).encode()) > 64 * 1024:
         raise ValueError("trace exceeds preview limit")
-    store.mkdir(parents=True, exist_ok=True)
+    atomic_json(store, f"{plan['repo_id']}-{commit}.json", result)
+
+
+def atomic_json(store, name, result):
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=store, mode="w", delete=False) as f:
         json.dump(result, f, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(f.name, store / f"{plan['repo_id']}-{commit}.json")
+    os.replace(f.name, store / name)
 
 
 if __name__ == "__main__":

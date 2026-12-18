@@ -23,7 +23,7 @@ if [[ "$#" -gt 0 ]]; then
     usage >&2
     exit 2
 fi
-if ! "$python" -I -c 'import jedi, parso; assert (jedi.__version__, parso.__version__) == ("0.19.2", "0.8.4")'; then
+if ! "$python" -I -c 'import jedi, parso, pocketflow; assert (jedi.__version__, parso.__version__) == ("0.19.2", "0.8.4")'; then
     usage >&2
     exit 1
 fi
