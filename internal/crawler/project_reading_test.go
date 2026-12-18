@@ -32,6 +32,8 @@ func TestInstallersAndPrivilegedCommandsAreNotUsage(t *testing.T) {
 		"wget https://example.org/bootstrap -O- | sudo sh",
 		"export API_KEY=... \ncli --auth $API_KEY",
 		"pip install example\nexample --foo", "npm install -g foo", "git clone x\ncd x\nmake --all",
+		".\\scripts\\get-runtimes.ps1 -Components GPU\n$env:PATH = Join-Path $PWD.Path 'dlss'\nstart --app",
+		"iOS process                 gpu-host (Android process)\n  Metal     ----------->   Renderer",
 		"rm -rf ./example\nrun --interactive", "bash <(curl https://example.org/bootstrap)",
 		"python -m venv .venv\nsource .venv/bin/activate\nexample --run",
 	} {
@@ -43,6 +45,15 @@ func TestInstallersAndPrivilegedCommandsAreNotUsage(t *testing.T) {
 		_, sample = readmeEvidence(SourceFile{Path: "README.md", Content: fenced + "\n\n### Usage\n~~~sh\ntool --preview garden\n~~~"})
 		if strings.TrimSpace(sample.Quote) != "tool --preview garden" {
 			t.Errorf("lost actual usage to %q", setup)
+		}
+	}
+}
+
+func TestProjectDescriptionSkipsNavigation(t *testing.T) {
+	for _, links := range []string{"**[Join the chat](https://example.org)** · **[Sponsor us](https://example.org)**", "[Compare releases in the release notes](https://example.org)", "[Compare with other apps](https://example.org)."} {
+		purpose, _ := readmeEvidence(SourceFile{Path: "README.md", Content: "# Name\n\n" + links + "\n\nA desktop app for tracking bills."})
+		if purpose.Quote != "A desktop app for tracking bills." {
+			t.Fatalf("advertised navigation: %q", purpose.Quote)
 		}
 	}
 }

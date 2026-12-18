@@ -79,6 +79,11 @@ func moduleEntry(manifest string) (string, string) {
 	return m.Name, file
 }
 
+// Values are reported only for simple literal options and assertions. Do
+// not infer what a nested expression or an escaped string evaluates to.
+var optionValue = regexp.MustCompile("^[ \\t]*([a-zA-Z][a-zA-Z0-9_]{0,35}):[ \\t]*(true|false|[0-9]+|'[^'\\\\]{1,24}'|\"[^\"\\\\]{1,24}\"),[ \\t]*$")
+var assertionValues = regexp.MustCompile("^assert\\.(?:strictEqual|equal)\\(([a-zA-Z_$][a-zA-Z0-9_$]*)\\(('([^'\\\\]{1,60})')\\),[ \\t]*'([^'\\\\]{1,60})'\\);?$")
+
 func moduleTrace(in Input, p apimodel.RepoPreview, c apimodel.Claim) *apimodel.SourceTrace {
 	// Apply the same duplicate, unavailable, revision and secret checks as
 	// normal file citations. Never send entire files to a client.
@@ -160,6 +165,21 @@ func moduleTrace(in Input, p apimodel.RepoPreview, c apimodel.Claim) *apimodel.S
 			break
 		}
 	}
+	// When a call has a short options literal, show the concrete settings
+	// beside the example instead of making an input guard the whole lesson.
+	for i := 1; i+2 < end; i++ {
+		if strings.TrimSpace(lines[i]) != "options = {" || !strings.Contains(lines[0], ", options)") {
+			continue
+		}
+		first, second := optionValue.FindStringSubmatch(lines[i+1]), optionValue.FindStringSubmatch(lines[i+2])
+		if first == nil || second == nil || first[1] == second[1] {
+			continue
+		}
+		body.Title = "Compare the options"
+		body.Explanation = fmt.Sprintf("Compare the README result with these settings. The code sets %s to %s and %s to %s.", first[1], first[2], second[1], second[2])
+		body.FocusStart, body.FocusEnd = start+i+1, start+i+2
+		break
+	}
 	blocks := []apimodel.TraceBlock{sample, body}
 	if check, ok := moduleAssertion(files, entry, name); ok {
 		blocks = append(blocks, check)
@@ -208,9 +228,13 @@ func moduleAssertion(files map[string]string, entry, name string) (apimodel.Trac
 			if len(code) > 512 {
 				continue
 			}
+			explanation := "The first argument calls " + name + ". The second is the expected value. GitTok hasn’t run this test."
+			if values := assertionValues.FindStringSubmatch(t); values != nil && values[1] == name {
+				explanation = fmt.Sprintf("The test expects %s to turn “%s” into “%s”. GitTok hasn’t run this test.", name, values[3], values[4])
+			}
 			return apimodel.TraceBlock{
 				Path: file, Start: i + 1, End: last + 1, Code: code, Symbol: symbol, FocusStart: i + 1, FocusEnd: last + 1,
-				Title: "Check the expected result", Explanation: "The first argument calls " + name + ". The second is the expected value. GitTok hasn’t run this test.",
+				Title: "Check the expected result", Explanation: explanation,
 				Contribution: "Find a different input in the README. Check whether the tests already cover it before adding a case alongside this one.",
 			}, true
 		}

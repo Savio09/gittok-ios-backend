@@ -51,6 +51,9 @@ func TestPublishedExampleReachesExportAndAssertionOnColdAndCachedReads(t *testin
 	if tr.Blocks[1].End != 4 || !strings.Contains(tr.Blocks[1].Code, "replaceAll") || tr.Blocks[2].Contribution == "" {
 		t.Fatalf("lost the actual implementation or practice step: %+v", tr)
 	}
+	if !strings.Contains(tr.Blocks[2].Explanation, "A B") || !strings.Contains(tr.Blocks[2].Explanation, "a-b") {
+		t.Fatalf("reader must see both test values: %s", tr.Blocks[2].Explanation)
+	}
 	before := f.calls
 	hit, err := s.Preview(context.Background(), "o", "r")
 	if err != nil || f.calls != before+1 || !reflect.DeepEqual(hit.SourceTrace, tr) {
@@ -99,5 +102,23 @@ func TestPublishedExampleDeclinesUnrelatedOrUnverifiedCode(t *testing.T) {
 	}
 	if p, err := NewService(exampleProvider()).Preview(context.Background(), "o", "r"); err != nil || p.SourceTrace != nil {
 		t.Fatal("unverified acquisition produced an example path")
+	}
+}
+
+func TestExamplePathPrioritizesDocumentedOptionsOverParameterCheck(t *testing.T) {
+	f := exampleProvider()
+	file := &f.fetched.Files[2]
+	file.Content = "export default function slugify(text, options) {\n  if (typeof text !== 'string') {\n    throw new TypeError('bad input');\n  }\n  options = {\n    separator: '-',\n    lowercase: true,\n    ...options\n  };\n  return apply(text, options);\n}"
+	file.Size = len(file.Content)
+	f.tree.Entries[2].Size = file.Size
+	s := NewService(f)
+	s.publicOnly = true
+	p, err := s.Preview(context.Background(), "o", "r")
+	if err != nil || p.SourceTrace == nil {
+		t.Fatalf("missing example: %v", err)
+	}
+	b := p.SourceTrace.Blocks[1]
+	if b.FocusStart != 6 || b.FocusEnd != 7 || !strings.Contains(b.Explanation, "separator") || !strings.Contains(b.Explanation, "lowercase") {
+		t.Fatalf("want actual options, got %+v", b)
 	}
 }

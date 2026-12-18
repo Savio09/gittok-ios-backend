@@ -1,6 +1,7 @@
 package crawler
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -166,9 +167,13 @@ func readmeEvidence(f SourceFile) (purpose, example Witness) {
 	return
 }
 
+var linkOnly = regexp.MustCompile("\\[[^\\]\\n]+\\]\\([^\\n)]*\\)")
+var commandFlag = regexp.MustCompile("[ \\t]--[a-zA-Z][a-zA-Z0-9-]*")
+var callSyntax = regexp.MustCompile("[a-zA-Z_$][a-zA-Z0-9_$]*\\(.*\\)")
+
 func usefulProse(quote string) bool {
 	t := strings.ToLower(strings.TrimSpace(quote))
-	if len(strings.Fields(t)) < 2 {
+	if len(strings.Fields(t)) < 2 || strings.Trim(linkOnly.ReplaceAllString(t, ""), " .!_*·|\t\r\n") == "" {
 		return false
 	}
 	for _, prefix := range []string{".. ", ":", "<", "![", "[!", "> [!", "|", "+--", "$", "http://", "https://", "- [", "* [", "install ", "npm ", "pip "} {
@@ -197,9 +202,9 @@ func usageScore(sample string) int {
 			score = max(score, 5)
 		case strings.Contains(t, "print(") || strings.Contains(t, "console.log(") || strings.HasPrefix(t, "curl "):
 			score = max(score, 4)
-		case strings.Contains(t, "(") && strings.Contains(t, ")"):
+		case callSyntax.MatchString(t) || strings.Contains(t, " | ") && strings.HasPrefix(t, "echo "):
 			score = max(score, 2)
-		case strings.Contains(t, " --") || strings.HasPrefix(strings.TrimSpace(line), "$ "):
+		case commandFlag.MatchString(t) || strings.HasPrefix(strings.TrimSpace(line), "$ "):
 			score = max(score, 1)
 		}
 	}
@@ -223,7 +228,7 @@ func setupBlock(block string) bool {
 				return true
 			}
 		}
-		for _, part := range []string{" install ", " -m venv ", "/install.sh", "| sh", "|sh", "| bash", "|bash", "| sudo", "<(", "$(", "--privileged", "--security-opt", "_api_key", "_token="} {
+		for _, part := range []string{" install ", " -m venv ", "/install.sh", ".ps1", "$env:", "| sh", "|sh", "| bash", "|bash", "| sudo", "<(", "$(", "--privileged", "--security-opt", "_api_key", "_token="} {
 			if strings.Contains(t, part) {
 				return true
 			}
