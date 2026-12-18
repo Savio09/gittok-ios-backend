@@ -86,3 +86,25 @@ func TestSetupReadsCompleteContributionAdvice(t *testing.T) {
 		t.Fatalf("missing context: %+v", steps)
 	}
 }
+
+func TestContributorNeedsMoreThanAHeading(t *testing.T) {
+	for _, tc := range []struct{ path, body, kind, want string }{
+		{"README.md", "## Requirements\n\n| Requirement | Details |\n| --- | --- |\n| **Processor** | arm64 with LSE atomics |\n", "requirements", "Processor: arm64 with LSE atomics"},
+		{"README.md", "## Quick Start\n| Platform | Requirements | Download |\n| --- | --- | --- |\n| **macOS** | macOS 13+ (Apple Silicon) | [Get](https://example.org) |", "requirements", "macOS 13+ (Apple Silicon)"},
+		{"CONTRIBUTING.md", "## Setup\nYou need Rust (stable) with [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17.1.", "requirements", "Rust (stable), Bun 1.4.5, Node.js 24, Zig 0.17.1"},
+		{"README-hacking.md", "We welcome contributions that help with that goal, or fix bugs, or improve documentation.", "contribution", "Fix bugs or improve documentation."},
+		{"CONTRIBUTING.md", "## Setup\n\n~~~bash\nuv venv --python 3.12 .venv\nuv pip install --python .venv/bin/python -e \".[dev]\"\n.venv/bin/python -m pytest\n~~~", "test", ".venv/bin/python -m pytest"},
+		{"README.md", "# Example\n[Play it here!](https://example.org)", "guide", "Play in a browser via the README"},
+		{"pyproject.toml", "[tool.tox.env_run_base]\ncommands = [[\n    \"pytest\", \"-v\",\n]]\n", "suite", "tox runs pytest"},
+	} {
+		t.Run(tc.path+tc.kind, func(t *testing.T) {
+			steps := Build(setupInput(contributionFile(tc.path, tc.body))).SetupGuide
+			for _, step := range steps {
+				if step.Kind == tc.kind && step.Text == tc.want && step.Source.Lines != "" {
+					return
+				}
+			}
+			t.Fatalf("missing %q in %+v", tc.want, steps)
+		})
+	}
+}

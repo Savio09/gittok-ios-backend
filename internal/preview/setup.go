@@ -39,7 +39,7 @@ func SetupGuide(ctx context.Context, in Input) []apimodel.SetupStep {
 			candidates = workflowCheck(f.Content)
 		}
 		for _, c := range candidates {
-			if c.end <= c.start || c.end-c.start > 512 {
+			if c.start < 0 || c.end > len(f.Content) || c.end <= c.start || c.end-c.start > 1024 {
 				continue
 			}
 			src, quote, err := fileSource(in, crawler.Witness{Kind: crawler.WitnessSpan, Path: f.Path, Start: c.start, End: c.end, Quote: f.Content[c.start:c.end]})
@@ -76,11 +76,14 @@ func SelectSetup(steps []apimodel.SetupStep) []apimodel.SetupStep {
 			delete(best, "guide")
 		}
 	}
+	if best["test"].Text != "" || best["ci"].Text != "" {
+		delete(best, "suite")
+	}
 	if best["prepare"].Text != "" || best["install"].Text != "" {
 		delete(best, "guide")
 	}
 	var out []apimodel.SetupStep
-	for _, kind := range []string{"runtime", "prepare", "test", "ci", "install", "guide", "contribution"} {
+	for _, kind := range []string{"runtime", "requirements", "environment", "prepare", "test", "ci", "suite", "install", "guide", "contribution"} {
 		if v, ok := best[kind]; ok {
 			out = append(out, v)
 		}
@@ -105,6 +108,7 @@ var (
 // unrelated TOML table cannot provide the citation.
 func manifestRequirements(path, body string) []setupLine {
 	var value, language string
+	var suite []setupLine
 	var match []int
 	if path == "package.json" {
 		var doc map[string]json.RawMessage
@@ -126,6 +130,9 @@ func manifestRequirements(path, body string) []setupLine {
 		if toml.Unmarshal([]byte(body), &doc) != nil {
 			return nil
 		}
+		if path == "pyproject.toml" {
+			suite = toxSuite(doc, body)
+		}
 		table, key := "project", "requires-python"
 		language = "Python"
 		if path == "cargo.toml" {
@@ -138,7 +145,7 @@ func manifestRequirements(path, body string) []setupLine {
 		value, _ = project[key].(string)
 		matches := manifestLine.FindAllStringSubmatchIndex(body, 2)
 		if len(matches) != 1 || body[matches[0][2]:matches[0][3]] != key {
-			return nil
+			return suite
 		}
 		match = matches[0]
 	}
@@ -148,7 +155,7 @@ func manifestRequirements(path, body string) []setupLine {
 	if language == "Rust" {
 		value = ">=" + value
 	}
-	return []setupLine{{kind: "runtime", text: language + " " + value, start: match[0], end: match[1]}}
+	return append(suite, setupLine{kind: "runtime", text: language + " " + value, start: match[0], end: match[1]})
 }
 
 var (
@@ -198,7 +205,7 @@ func documentSteps(name, path, body string) []setupLine {
 			}
 			continue
 		}
-		if len(t) == 0 || len(t) > 300 {
+		if len(t) == 0 || len(t) > 1024 {
 			platforms = false
 			continue
 		}
@@ -211,6 +218,24 @@ func documentSteps(name, path, body string) []setupLine {
 			}
 		}
 		if fence == "" {
+			if section {
+				if requirements := requirementsInLine(t); requirements != "" {
+					add("requirements", requirements, "")
+				}
+			}
+			if demoLink.MatchString(t) {
+				add("guide", "Play in a browser via the README", "")
+			}
+			if strings.HasPrefix(t, "#") {
+				if method := zeroInstall.FindStringSubmatch(t); method != nil && section {
+					// A linked example can be a multi-line recipe. Cite it, never flatten it.
+					for j := range results {
+						if results[j].kind == "guide" {
+							results[j] = setupLine{"guide", "Try the " + method[1] + " example without installing", "", start, end}
+						}
+					}
+				}
+			}
 			next := ""
 			if i+1 < len(lines) {
 				next = strings.TrimSpace(lines[i+1])
@@ -235,7 +260,7 @@ func documentSteps(name, path, body string) []setupLine {
 					text := strings.Join(strings.Fields(paragraph), " ")
 					if len(text) <= 225 && plainNote.MatchString(text) && strings.HasSuffix(text, ".") {
 						end = start + len(strings.TrimRight(paragraph, "\r\n"))
-						add("contribution", text, "")
+						add("contribution", contributionAction(text), "")
 					}
 				}
 				continue
@@ -266,6 +291,23 @@ func documentSteps(name, path, body string) []setupLine {
 		cmd := strings.TrimPrefix(t, "$ ")
 		if m := packageInstall.FindStringSubmatch(cmd); m != nil && (section || strings.EqualFold(m[1], name)) {
 			add("install", cmd, "")
+		}
+		if section && versionedVenv.MatchString(cmd) {
+			add("environment", cmd, "")
+			// Preserve the full sequence. A later command by itself would
+			// point to a virtual environment that may not exist.
+			if i+2 < len(lines) {
+				prepare := strings.TrimSpace(lines[i+1])
+				test := strings.TrimSpace(lines[i+2])
+				if venvInstall.MatchString(prepare) && venvTest.MatchString(test) {
+					start = offset
+					end = start + len(strings.TrimRight(lines[i+1], "\r\n"))
+					add("prepare", prepare, "")
+					start = offset + len(lines[i+1])
+					end = start + len(strings.TrimRight(lines[i+2], "\r\n"))
+					add("test", test, "")
+				}
+			}
 		}
 		if section && prepareProject.MatchString(cmd) {
 			add("prepare", cmd, "")
