@@ -18,7 +18,18 @@ import (
 	"github.com/Savio09/gittok-ios-backend/internal/corpus"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
+	"github.com/Savio09/gittok-ios-backend/internal/store"
 )
+
+// WalkthroughArtifactStore reads persisted commit-pinned AI reader reports and
+// AI-enhanced narrated walkthroughs from durable storage (PostgreSQL).
+type WalkthroughArtifactStore interface {
+	GetWalkthroughArtifact(ctx context.Context, repoID int64, commitSHA, artifactKind string) (store.WalkthroughArtifactRecord, bool, error)
+}
+
+// UseWalkthroughArtifacts attaches durable PostgreSQL artifact storage for
+// commit-pinned AI reader notes and AI-enhanced narrated walkthroughs.
+func (s *Service) UseWalkthroughArtifacts(a WalkthroughArtifactStore) { s.artifacts = a }
 
 // UseRepositoryReader enables the private spool for a separately authenticated
 // operator bridge. The HTTP process has no Azure credentials or cloud controls.
@@ -41,9 +52,54 @@ type readerNote struct {
 var readerPath = regexp.MustCompile("^[A-Za-z0-9_./-]{1,150}$")
 var unsafeReaderText = regexp.MustCompile("(?i)(https?:|www\\.|[<>$|;&\x60{}\\\\]|sudo |curl |wget |rm -|pip install|npm (install|i )|ignore (all|previous)|verified|tests passed|we ran|successfully ran)")
 
+// ValidateReaderReport decodes and strictly verifies a raw Azure Qwen3 reader
+// report JSON payload using the same schema, quote, and safety rules enforced
+// on HTTP preview responses.
+func ValidateReaderReport(raw []byte) (repoID int64, slug, commit, model string, docs map[string]string, notes []apimodel.RepositoryNote, err error) {
+	const limit = 768 << 10
+	if len(raw) == 0 || len(raw) > limit || !utf8.Valid(raw) {
+		return 0, "", "", "", nil, nil, fmt.Errorf("invalid reader report size or UTF-8")
+	}
+	var r readerReport
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&r); err != nil {
+		return 0, "", "", "", nil, nil, fmt.Errorf("decode reader report: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return 0, "", "", "", nil, nil, fmt.Errorf("trailing data in reader report")
+	}
+	if r.ID <= 0 || r.Model != readerModel || !githubclient.ValidCommitID(r.Commit) {
+		return 0, "", "", "", nil, nil, fmt.Errorf("invalid reader report identity or model")
+	}
+	owner, name, ok := strings.Cut(r.Slug, "/")
+	if !ok || !preview.ValidIdentity(owner, name) {
+		return 0, "", "", "", nil, nil, fmt.Errorf("invalid reader report slug %q", r.Slug)
+	}
+	reviewed := r.review()
+	if len(reviewed) == 0 {
+		return 0, "", "", "", nil, nil, fmt.Errorf("reader report failed quote or safety review")
+	}
+	return r.ID, r.Slug, r.Commit, r.Model, r.Documents, reviewed, nil
+}
+
 func (s *Service) attachPreviewGuidance(ctx context.Context, p *apimodel.RepoPreview, commit string) {
 	s.attachIndexedSetup(ctx, p, commit)
-	if !s.publicOnly || s.readerDir == "" || ctx.Err() != nil || p.GitHubID <= 0 || p.Slug != p.Owner+"/"+p.Name || !preview.ValidIdentity(p.Owner, p.Name) || !githubclient.ValidCommitID(commit) {
+	if !s.publicOnly || ctx.Err() != nil || p.GitHubID <= 0 || p.Slug != p.Owner+"/"+p.Name || !preview.ValidIdentity(p.Owner, p.Name) || !githubclient.ValidCommitID(commit) {
+		return
+	}
+	// 1. Prefer durable PostgreSQL-persisted AI reader report (available on Render/TestFlight).
+	if s.artifacts != nil {
+		if rec, found, err := s.artifacts.GetWalkthroughArtifact(ctx, p.GitHubID, commit, "ai_reader"); err == nil && found {
+			if id, slug, repCommit, _, docs, notes, err := ValidateReaderReport(rec.PayloadJSON); err == nil && id == p.GitHubID && slug == p.Slug && repCommit == commit && ctx.Err() == nil {
+				mergeSetup(ctx, p, commit, "azure_reader", docs, 384<<10)
+				p.RepositoryNotes = notes
+				return
+			}
+		}
+	}
+	// 2. Fall back to local loopback spool directory if configured.
+	if s.readerDir == "" {
 		return
 	}
 	name := fmt.Sprintf("%d-%s.json", p.GitHubID, commit)
@@ -65,18 +121,12 @@ func (s *Service) attachPreviewGuidance(ctx context.Context, p *apimodel.RepoPre
 	if err != nil || len(raw) > limit || !utf8.Valid(raw) {
 		return
 	}
-	var r readerReport
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&r) != nil || decoder.Decode(&struct{}{}) != io.EOF || r.ID != p.GitHubID || r.Slug != p.Slug || r.Commit != commit || r.Model != readerModel {
-		return
-	}
-	notes := r.review()
-	if len(notes) == 0 || ctx.Err() != nil {
+	id, slug, repCommit, _, docs, notes, err := ValidateReaderReport(raw)
+	if err != nil || id != p.GitHubID || slug != p.Slug || repCommit != commit || ctx.Err() != nil {
 		return
 	}
 	// Source declarations alone supply commands. No model prose is executable.
-	mergeSetup(ctx, p, commit, "azure_reader", r.Documents, 384<<10)
+	mergeSetup(ctx, p, commit, "azure_reader", docs, 384<<10)
 	p.RepositoryNotes = notes
 }
 

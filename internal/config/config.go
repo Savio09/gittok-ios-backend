@@ -34,6 +34,7 @@ type Config struct {
 	// AnalysisLimits bounds each repository acquisition and local inspection.
 	AnalysisLimits analysis.Limits
 	Walkthrough    Walkthrough
+	AI             AIConfig
 	Auth           auth.Config
 }
 
@@ -110,6 +111,10 @@ func Load() (Config, error) {
 	}
 	var err error
 	cfg.Walkthrough, err = loadWalkthrough()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AI, err = loadAI()
 	if err != nil {
 		return Config{}, err
 	}

@@ -80,6 +80,7 @@ func (s *Service) Handler() http.Handler {
 			p.SetupSummary = preview.SummarizeSetupFromPreview(&p)
 		}
 		s.attachArchitecture(&p)
+		s.attachNarratedWalkthrough(r.Context(), &p)
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }

@@ -2,9 +2,11 @@ package analysis
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
 
@@ -172,23 +174,71 @@ func (s *Service) attachPreviewEvidence(p *apimodel.RepoPreview, commit string, 
 	}
 }
 
-// attachArchitecture derives the README-independent CodeArchitecture blueprint
+// CachedPreviewInput returns the sealed preview.Input for a cached repository
+// when available in the local snapshot cache.
+func (s *Service) CachedPreviewInput(repoID int64, owner, name string) (preview.Input, bool) {
+	if !s.publicOnly || s.cache == nil || repoID <= 0 {
+		return preview.Input{}, false
+	}
+	if entry, ok := s.cache.getEntry(CacheKey{RepoID: repoID, Owner: owner, Name: name}); ok {
+		if in, err := entry.snapshot.PreviewInput(); err == nil && in.Inspection.Revision.Resolved {
+			return in, true
+		}
+	}
+	return preview.Input{}, false
+}
+
+// AttachArchitecture derives the README-independent CodeArchitecture blueprint
 // from the sealed cached SourceSnapshot when available, falling back to the
-// non-README commit-pinned source claims already in the cached preview (e.g.
-// when served from Postgres DBPreviewCache across restarts).
+// non-README commit-pinned source claims already in the cached preview.
+func (s *Service) AttachArchitecture(p *apimodel.RepoPreview) {
+	s.attachArchitecture(p)
+}
+
 func (s *Service) attachArchitecture(p *apimodel.RepoPreview) {
 	if !s.publicOnly || p == nil || p.Architecture != nil {
 		return
 	}
-	if s.cache != nil && p.GitHubID > 0 {
-		if entry, ok := s.cache.getEntry(CacheKey{RepoID: p.GitHubID, Owner: p.Owner, Name: p.Name}); ok {
-			if in, err := entry.snapshot.PreviewInput(); err == nil && in.Inspection.Revision.Resolved {
-				if arch := preview.BuildArchitecture(in, p.Kind); arch != nil {
-					p.Architecture = arch
+	if in, ok := s.CachedPreviewInput(p.GitHubID, p.Owner, p.Name); ok {
+		if arch := preview.BuildArchitecture(in, p.Kind); arch != nil {
+			p.Architecture = arch
+			return
+		}
+	}
+	p.Architecture = preview.BuildArchitectureFromPreview(p)
+}
+
+func (s *Service) attachNarratedWalkthrough(ctx context.Context, p *apimodel.RepoPreview) {
+	if !s.publicOnly || p == nil || p.NarratedWalkthrough != nil {
+		return
+	}
+	commit := ""
+	if p.Architecture != nil && githubclient.ValidCommitID(p.Architecture.Commit) {
+		commit = p.Architecture.Commit
+	} else if p.SourceContext != nil && githubclient.ValidCommitID(p.SourceContext.Commit) {
+		commit = p.SourceContext.Commit
+	}
+	if s.artifacts != nil && p.GitHubID > 0 && githubclient.ValidCommitID(commit) {
+		if rec, found, err := s.artifacts.GetWalkthroughArtifact(ctx, p.GitHubID, commit, "ai_walkthrough"); err == nil && found {
+			var nw apimodel.NarratedWalkthrough
+			if json.Unmarshal(rec.PayloadJSON, &nw) == nil && nw.EvidenceMode == apimodel.NotExecuted && len(nw.Sections) > 0 {
+				valid := true
+				for _, sec := range nw.Sections {
+					if len(sec.Claims) != 1 || !preview.ValidateStoryVisual(sec.Claims[0].Visual, sec.Claims[0]) {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					p.NarratedWalkthrough = &nw
 					return
 				}
 			}
 		}
 	}
-	p.Architecture = preview.BuildArchitectureFromPreview(p)
+	var inPtr *preview.Input
+	if in, ok := s.CachedPreviewInput(p.GitHubID, p.Owner, p.Name); ok {
+		inPtr = &in
+	}
+	p.NarratedWalkthrough = preview.BuildCodeWalkthrough(p, p.Architecture, inPtr)
 }

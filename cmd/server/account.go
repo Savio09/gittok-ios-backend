@@ -16,18 +16,24 @@ type AccountStore interface {
 }
 
 type capabilitiesConfig struct {
-	AuthEnabled         bool
-	Persistence         string
-	WalkthroughsEnabled bool
-	GitHubOAuthEnabled  bool
+	AuthEnabled             bool
+	Persistence             string
+	WalkthroughsEnabled     bool
+	CodeWalkthroughsEnabled bool
+	AIWalkthroughsEnabled   bool
+	AIBudgetAvailable       func(context.Context) bool
+	GitHubOAuthEnabled      bool
 }
 
 type capabilitiesResponse struct {
-	AuthEnabled         bool   `json:"auth_enabled"`
-	Persistence         string `json:"persistence"`
-	WalkthroughsEnabled bool   `json:"walkthroughs_enabled"`
-	GitHubOAuthEnabled  bool   `json:"github_oauth_enabled"`
-	Authenticated       bool   `json:"authenticated"`
+	AuthEnabled             bool   `json:"auth_enabled"`
+	Persistence             string `json:"persistence"`
+	WalkthroughsEnabled     bool   `json:"walkthroughs_enabled"`
+	CodeWalkthroughsEnabled bool   `json:"code_walkthroughs_enabled"`
+	AIWalkthroughsEnabled   bool   `json:"ai_walkthroughs_enabled"`
+	AIBudgetAvailable       bool   `json:"ai_budget_available"`
+	GitHubOAuthEnabled      bool   `json:"github_oauth_enabled"`
+	Authenticated           bool   `json:"authenticated"`
 }
 
 func handleCapabilities(cfg capabilitiesConfig) http.Handler {
@@ -37,16 +43,25 @@ func handleCapabilities(cfg capabilitiesConfig) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, authenticated := auth.FromContext(r.Context())
+		budgetOK := false
+		if cfg.AIWalkthroughsEnabled && cfg.AIBudgetAvailable != nil {
+			bctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			budgetOK = cfg.AIBudgetAvailable(bctx)
+			cancel()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(capabilitiesResponse{
-			AuthEnabled:         cfg.AuthEnabled,
-			Persistence:         persistence,
-			WalkthroughsEnabled: cfg.WalkthroughsEnabled,
-			GitHubOAuthEnabled:  cfg.GitHubOAuthEnabled,
-			Authenticated:       authenticated,
+			AuthEnabled:             cfg.AuthEnabled,
+			Persistence:             persistence,
+			WalkthroughsEnabled:     cfg.WalkthroughsEnabled,
+			CodeWalkthroughsEnabled: true,
+			AIWalkthroughsEnabled:   cfg.AIWalkthroughsEnabled,
+			AIBudgetAvailable:       budgetOK,
+			GitHubOAuthEnabled:      cfg.GitHubOAuthEnabled,
+			Authenticated:           authenticated,
 		})
 	})
 }

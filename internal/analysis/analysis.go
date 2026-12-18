@@ -86,6 +86,7 @@ type Service struct {
 	recordings           *recording.Store
 	traceDir             string
 	readerDir            string
+	artifacts            WalkthroughArtifactStore
 	indexSocket          string
 	github               GitHub
 	timeout              time.Duration

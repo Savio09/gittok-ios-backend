@@ -135,26 +135,40 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	}
 	var accounts AccountStore
 	var personalization PersonalizationStore
+	var aiStore AIWalkthroughStore
 	var dbPing func(context.Context) error
 	persistence := "disk"
 	if db != nil {
 		accounts = db
 		personalization = db
+		aiStore = db
 		dbPing = db.Ping
 		persistence = "postgres"
 	}
+	aiEnabled := cfg.AI.Enabled() && aiStore != nil
+	var aiBudgetCheck func(context.Context) bool
+	if aiEnabled {
+		aiBudgetCheck = func(ctx context.Context) bool {
+			avail, err := aiStore.AIBudgetAvailable(ctx, cfg.AI.WindowID(time.Now().UTC()), cfg.AI.BudgetMicros, cfg.AI.MaxRepoMicros)
+			return err == nil && avail
+		}
+	}
 	caps := capabilitiesConfig{
-		AuthEnabled:         cfg.Auth.Enabled(),
-		Persistence:         persistence,
-		WalkthroughsEnabled: mode != config.WalkthroughDisabled,
-		GitHubOAuthEnabled:  false,
+		AuthEnabled:             cfg.Auth.Enabled(),
+		Persistence:             persistence,
+		WalkthroughsEnabled:     mode != config.WalkthroughDisabled,
+		CodeWalkthroughsEnabled: true,
+		AIWalkthroughsEnabled:   aiEnabled,
+		AIBudgetAvailable:       aiBudgetCheck,
+		GitHubOAuthEnabled:      false,
 	}
 	feedSvc := feed.NewPublicDiscoveryService(discovery, 10*time.Minute)
 	feedSvc.UseCuratedCatalog(discovery, db, preview.service)
 	if db != nil {
 		feedSvc.UsePersonalization(db)
 	}
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithPersonalization(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	enhanceHandler := handleEnhanceWalkthrough(preview.service, cfg.AI, aiStore, nil)
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAI(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
@@ -220,6 +234,10 @@ func newObservedRouterWithAccounts(logger *slog.Logger, feedSvc interface{ Handl
 }
 
 func newObservedRouterWithPersonalization(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterWithAI(logger, feedSvc, previewSvc, verifier, isReady, dbPing, accounts, personalization, caps, nil, storyHandlers...)
+}
+
+func newObservedRouterWithAI(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -292,6 +310,9 @@ func newObservedRouterWithPersonalization(logger *slog.Logger, feedSvc interface
 		stories = storyHandlers[0]
 	}
 	handle("POST /v1/repos/{owner}/{name}/walkthrough", verifier.Require(stories))
+	if enhanceHandler != nil {
+		handle("POST /v1/repos/{owner}/{name}/walkthrough/enhance", verifier.Require(enhanceHandler))
+	}
 	handle("GET /v1/walkthroughs/{id}", verifier.Require(stories))
 	handle("POST /v1/walkthroughs/{id}/successor-advice", verifier.Require(stories))
 	if logger != nil {
@@ -349,6 +370,7 @@ func previewServiceWithStore(ctx context.Context, cfg config.Config, db *store.P
 		if err := svc.UsePersistentCache(db, limits, time.Now); err != nil {
 			return configuredPreview{}, fmt.Errorf("persistent preview cache: %w", err)
 		}
+		svc.UseWalkthroughArtifacts(db)
 		cacheDesc = fmt.Sprintf("postgres, TTL %s", limits.TTL)
 	} else {
 		cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)

@@ -67,6 +67,33 @@ CREATE TABLE IF NOT EXISTS catalog_repositories (
 );
 
 CREATE INDEX IF NOT EXISTS idx_catalog_repositories_track_order ON catalog_repositories (track, sort_order ASC);
+
+CREATE TABLE IF NOT EXISTS walkthrough_artifacts (
+	repo_id BIGINT NOT NULL,
+	commit_sha TEXT NOT NULL,
+	artifact_kind TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	model TEXT NOT NULL,
+	payload_json JSONB NOT NULL,
+	cost_micros BIGINT NOT NULL DEFAULT 0,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (repo_id, commit_sha, artifact_kind)
+);
+
+CREATE TABLE IF NOT EXISTS ai_budget_ledger (
+	window_id TEXT PRIMARY KEY,
+	budget_micros BIGINT NOT NULL,
+	spent_micros BIGINT NOT NULL DEFAULT 0,
+	request_count INT NOT NULL DEFAULT 0,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_user_usage (
+	principal_id TEXT NOT NULL REFERENCES users(principal_id) ON DELETE CASCADE,
+	usage_date DATE NOT NULL,
+	request_count INT NOT NULL DEFAULT 0,
+	PRIMARY KEY (principal_id, usage_date)
+);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {

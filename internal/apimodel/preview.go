@@ -213,10 +213,22 @@ type RepoPreview struct {
 	Signals      []Signal               `json:"signals,omitempty"`
 	Metrics      []Metric               `json:"metrics,omitempty"`
 	Fit          *Fit                   `json:"fit,omitempty"`
-	Readiness    *ContributionReadiness `json:"readiness,omitempty"`
-	SetupSummary *SetupSummary          `json:"setup_summary,omitempty"`
-	Architecture *CodeArchitecture      `json:"architecture,omitempty"`
-	Sections     []Section              `json:"sections,omitempty"`
+	Readiness           *ContributionReadiness `json:"readiness,omitempty"`
+	SetupSummary        *SetupSummary          `json:"setup_summary,omitempty"`
+	Architecture        *CodeArchitecture      `json:"architecture,omitempty"`
+	NarratedWalkthrough *NarratedWalkthrough   `json:"narrated_walkthrough,omitempty"`
+	Sections            []Section              `json:"sections,omitempty"`
+}
+
+// NarratedWalkthrough is a structured, commit-pinned multi-beat audio/visual
+// orientation storyboard that renders alongside RepoPreview's adaptive preview.
+type NarratedWalkthrough struct {
+	Tier         string       `json:"tier"` // "code_derived" | "ai_enhanced"
+	Provider     string       `json:"provider,omitempty"`
+	Model        string       `json:"model,omitempty"`
+	Commit       string       `json:"commit,omitempty"`
+	EvidenceMode EvidenceMode `json:"evidence_mode"` // always "not_executed"
+	Sections     []Section    `json:"sections"`
 }
 
 // ArchitectureModule summarizes a primary code directory or workspace package
