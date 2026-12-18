@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Savio09/gittok-ios-backend/internal/apimodel"
+	"github.com/Savio09/gittok-ios-backend/internal/auth"
 	"github.com/Savio09/gittok-ios-backend/internal/githubclient"
 	"github.com/Savio09/gittok-ios-backend/internal/preview"
 )
@@ -38,11 +39,12 @@ var errDiscoveryCursor = errors.New("discovery cursor expired or invalid; refres
 // metadata never substitutes for the preview pipeline's fresh public check.
 // Date anchors bound the query; live star-ranked pages are not a snapshot.
 type DiscoveryService struct {
-	search      RepositorySearcher
-	active      ActiveOSSSearcher
-	catalog     CatalogStore
-	hydrator    PreviewHydrator
-	seedSlugs   []string
+	search          RepositorySearcher
+	active          ActiveOSSSearcher
+	catalog         CatalogStore
+	hydrator        PreviewHydrator
+	personalization PersonalizationReader
+	seedSlugs       []string
 	catalogTTL  time.Duration
 	ttl         time.Duration
 	now         func() time.Time
@@ -203,6 +205,11 @@ func (s *DiscoveryService) remember(c discoveryCursor, entry discoveryCacheEntry
 	s.cache[c] = entry
 }
 
+// UsePersonalization attaches a profile/event reader for GET /v1/feed?mode=for_you.
+func (s *DiscoveryService) UsePersonalization(p PersonalizationReader) {
+	s.personalization = p
+}
+
 func (s *DiscoveryService) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, err := s.Feed(r.Context(), r.URL.Query().Get("cursor"))
@@ -214,6 +221,28 @@ func (s *DiscoveryService) Handler() http.HandlerFunc {
 			w.Header().Set("Retry-After", "10")
 			writeJSON(w, 503, map[string]string{"error": "Public discovery is temporarily unavailable. Try again shortly."})
 			return
+		}
+		if r.URL.Query().Get("mode") == "for_you" && s.personalization != nil {
+			if principal, ok := auth.FromContext(r.Context()); ok {
+				pctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				rawProfile, found, pErr := s.personalization.GetUserProfile(pctx, principal.ID)
+				events, eErr := s.personalization.ListRecentTriageEvents(pctx, principal.ID, 200)
+				cancel()
+				var prof *apimodel.Profile
+				if pErr == nil && found && len(rawProfile) > 0 {
+					var parsed apimodel.Profile
+					if json.Unmarshal(rawProfile, &parsed) == nil {
+						prof = &parsed
+					}
+				}
+				if eErr != nil {
+					events = nil
+				}
+				if prof != nil || len(events) > 0 {
+					page.Items = RankForUser(page.Items, prof, events)
+					page.Subtitle = "Ranked for your stack and goals"
+				}
+			}
 		}
 		writeJSON(w, 200, page)
 	}

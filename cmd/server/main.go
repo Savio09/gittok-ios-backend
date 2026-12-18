@@ -134,10 +134,12 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		return nil, err
 	}
 	var accounts AccountStore
+	var personalization PersonalizationStore
 	var dbPing func(context.Context) error
 	persistence := "disk"
 	if db != nil {
 		accounts = db
+		personalization = db
 		dbPing = db.Ping
 		persistence = "postgres"
 	}
@@ -149,7 +151,10 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	}
 	feedSvc := feed.NewPublicDiscoveryService(discovery, 10*time.Minute)
 	feedSvc.UseCuratedCatalog(discovery, db, preview.service)
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAccounts(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	if db != nil {
+		feedSvc.UsePersonalization(db)
+	}
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithPersonalization(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
@@ -211,6 +216,10 @@ func newObservedRouter(logger *slog.Logger, feedSvc interface{ Handler() http.Ha
 }
 
 func newObservedRouterWithAccounts(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, caps capabilitiesConfig, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterWithPersonalization(logger, feedSvc, previewSvc, verifier, isReady, dbPing, accounts, nil, caps, storyHandlers...)
+}
+
+func newObservedRouterWithPersonalization(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -253,6 +262,12 @@ func newObservedRouterWithAccounts(logger *slog.Logger, feedSvc interface{ Handl
 	}
 	handle("GET /v1/capabilities", verifier.Optional(handleCapabilities(caps)))
 	handle("GET /v1/me", verifier.Require(handleMe(accounts)))
+	handle("GET /v1/profile", verifier.Require(handleGetProfile(personalization)))
+	handle("PUT /v1/profile", verifier.Require(handlePutProfile(personalization)))
+	handle("GET /v1/saved", verifier.Require(handleGetSaved(personalization)))
+	handle("PUT /v1/saved/{owner}/{name}", verifier.Require(handlePutSaved(personalization)))
+	handle("DELETE /v1/saved/{owner}/{name}", verifier.Require(handleDeleteSaved(personalization)))
+	handle("POST /v1/events", verifier.Require(handlePostEvents(personalization)))
 	if feedSvc != nil {
 		handle("GET /v1/feed", verifier.Optional(feedSvc.Handler()))
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {

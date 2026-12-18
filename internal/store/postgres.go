@@ -4,8 +4,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,6 +38,26 @@ type CatalogRecord struct {
 type PreviewEnvelopeRow struct {
 	CacheKey string
 	Envelope []byte
+}
+
+// SavedRepoRecord is a persisted bookmarked repository snapshot for an account.
+type SavedRepoRecord struct {
+	RepoID       int64
+	Slug         string
+	SnapshotJSON []byte
+	SavedAt      time.Time
+}
+
+// TriageEventRecord is a persisted behavioral decision (save/skip/inspect) and
+// optional Tier 2 reason tags used to tune personalized ranking.
+type TriageEventRecord struct {
+	ID          int64
+	PrincipalID string
+	RepoID      int64
+	Slug        string
+	Action      string
+	Reasons     []string
+	CreatedAt   time.Time
 }
 
 // PostgresStore wraps a bounded pgxpool.Pool and applies idempotent migrations on Open.
@@ -292,6 +315,208 @@ func (s *PostgresStore) ListCatalogRepositories(ctx context.Context, track strin
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate catalog repositories: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) ensureUserRow(ctx context.Context, principalID, authProvider string) error {
+	if authProvider == "" {
+		authProvider = "unknown"
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO users (principal_id, auth_provider, created_at, last_seen_at)
+		VALUES ($1, $2, NOW(), NOW())
+		ON CONFLICT (principal_id) DO UPDATE SET last_seen_at = NOW()
+	`, principalID, authProvider)
+	return err
+}
+
+func stableSlugID(slug string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(slug))))
+	v := int64(h.Sum64() & 0x7fffffffffffffff)
+	if v == 0 {
+		return 1
+	}
+	return -v // negative range never collides with positive GitHub IDs
+}
+
+// GetUserProfile returns the persisted JSON profile for principalID.
+func (s *PostgresStore) GetUserProfile(ctx context.Context, principalID string) ([]byte, bool, error) {
+	if s == nil || s.pool == nil || principalID == "" {
+		return nil, false, nil
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT profile_json FROM user_profiles WHERE principal_id = $1
+	`, principalID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("get user profile: %w", err)
+	}
+	return raw, true, nil
+}
+
+// UpsertUserProfile persists a user's developer profile JSON, ensuring the parent user row exists.
+func (s *PostgresStore) UpsertUserProfile(ctx context.Context, principalID, authProvider string, profileJSON []byte) error {
+	if s == nil || s.pool == nil || principalID == "" || len(profileJSON) == 0 {
+		return errors.New("principal ID and profile payload are required")
+	}
+	if err := s.ensureUserRow(ctx, principalID, authProvider); err != nil {
+		return fmt.Errorf("ensure user for profile: %w", err)
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO user_profiles (principal_id, schema_version, profile_json, updated_at)
+		VALUES ($1, 1, $2, NOW())
+		ON CONFLICT (principal_id) DO UPDATE SET
+			profile_json = EXCLUDED.profile_json,
+			updated_at = NOW()
+	`, principalID, profileJSON)
+	if err != nil {
+		return fmt.Errorf("upsert user profile: %w", err)
+	}
+	return nil
+}
+
+// ListSavedRepositories returns a user's saved repositories ordered newest-first.
+func (s *PostgresStore) ListSavedRepositories(ctx context.Context, principalID string, limit int) ([]SavedRepoRecord, error) {
+	if s == nil || s.pool == nil || principalID == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT repo_id, slug, snapshot_json, saved_at
+		FROM saved_repositories
+		WHERE principal_id = $1
+		ORDER BY saved_at DESC
+		LIMIT $2
+	`, principalID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list saved repositories: %w", err)
+	}
+	defer rows.Close()
+	var out []SavedRepoRecord
+	for rows.Next() {
+		var r SavedRepoRecord
+		if err := rows.Scan(&r.RepoID, &r.Slug, &r.SnapshotJSON, &r.SavedAt); err != nil {
+			return nil, fmt.Errorf("scan saved repository: %w", err)
+		}
+		r.SavedAt = r.SavedAt.UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate saved repositories: %w", err)
+	}
+	return out, nil
+}
+
+// UpsertSavedRepository saves or updates a bookmarked repository for a user.
+func (s *PostgresStore) UpsertSavedRepository(ctx context.Context, principalID, authProvider string, repoID int64, slug string, snapshotJSON []byte) error {
+	if s == nil || s.pool == nil || principalID == "" || slug == "" || len(snapshotJSON) == 0 {
+		return errors.New("principal ID, slug, and snapshot are required")
+	}
+	if repoID <= 0 {
+		repoID = stableSlugID(slug)
+	}
+	if err := s.ensureUserRow(ctx, principalID, authProvider); err != nil {
+		return fmt.Errorf("ensure user for saved repo: %w", err)
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO saved_repositories (principal_id, repo_id, slug, snapshot_json, saved_at)
+		VALUES ($1, $2, $3, $4, NOW())
+		ON CONFLICT (principal_id, repo_id) DO UPDATE SET
+			slug = EXCLUDED.slug,
+			snapshot_json = EXCLUDED.snapshot_json,
+			saved_at = NOW()
+	`, principalID, repoID, slug, snapshotJSON)
+	if err != nil {
+		return fmt.Errorf("upsert saved repository: %w", err)
+	}
+	return nil
+}
+
+// DeleteSavedRepository removes a bookmarked repository by slug (idempotent).
+func (s *PostgresStore) DeleteSavedRepository(ctx context.Context, principalID, slug string) error {
+	if s == nil || s.pool == nil || principalID == "" || slug == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM saved_repositories
+		WHERE principal_id = $1 AND LOWER(slug) = LOWER($2)
+	`, principalID, slug)
+	if err != nil {
+		return fmt.Errorf("delete saved repository: %w", err)
+	}
+	return nil
+}
+
+// InsertTriageEvent records a user's save/skip/inspect decision and optional Tier 2 reasons.
+func (s *PostgresStore) InsertTriageEvent(ctx context.Context, principalID, authProvider string, repoID int64, slug, action string, reasons []string) error {
+	if s == nil || s.pool == nil || principalID == "" || slug == "" || action == "" {
+		return errors.New("principal ID, slug, and action are required")
+	}
+	if repoID <= 0 {
+		repoID = stableSlugID(slug)
+	}
+	if err := s.ensureUserRow(ctx, principalID, authProvider); err != nil {
+		return fmt.Errorf("ensure user for triage event: %w", err)
+	}
+	var reasonsJSON []byte
+	if len(reasons) > 0 {
+		b, err := json.Marshal(reasons)
+		if err != nil {
+			return fmt.Errorf("encode triage reasons: %w", err)
+		}
+		reasonsJSON = b
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO triage_events (principal_id, repo_id, slug, action, reasons, created_at)
+		VALUES ($1, $2, $3, $4, $5, NOW())
+	`, principalID, repoID, slug, action, reasonsJSON)
+	if err != nil {
+		return fmt.Errorf("insert triage event: %w", err)
+	}
+	return nil
+}
+
+// ListRecentTriageEvents returns the user's most recent triage events newest-first.
+func (s *PostgresStore) ListRecentTriageEvents(ctx context.Context, principalID string, limit int) ([]TriageEventRecord, error) {
+	if s == nil || s.pool == nil || principalID == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, principal_id, repo_id, slug, action, reasons, created_at
+		FROM triage_events
+		WHERE principal_id = $1
+		ORDER BY created_at DESC, id DESC
+		LIMIT $2
+	`, principalID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list triage events: %w", err)
+	}
+	defer rows.Close()
+	var out []TriageEventRecord
+	for rows.Next() {
+		var r TriageEventRecord
+		var reasonsRaw []byte
+		if err := rows.Scan(&r.ID, &r.PrincipalID, &r.RepoID, &r.Slug, &r.Action, &reasonsRaw, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan triage event: %w", err)
+		}
+		if len(reasonsRaw) > 0 {
+			_ = json.Unmarshal(reasonsRaw, &r.Reasons)
+		}
+		r.CreatedAt = r.CreatedAt.UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate triage events: %w", err)
 	}
 	return out, nil
 }

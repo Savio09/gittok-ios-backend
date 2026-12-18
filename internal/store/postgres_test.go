@@ -67,4 +67,43 @@ func TestPostgresStoreRoundTrip(t *testing.T) {
 		t.Fatalf("ListCatalogRepositories: err=%v listed=%+v", err, listed)
 	}
 	_, _ = s.pool.Exec(ctx, `DELETE FROM catalog_repositories WHERE track = $1`, track)
+
+	// Profile round-trip
+	profileJSON := []byte(`{"known":["Go"],"learning":["Rust"],"mix":"a_mix"}`)
+	if err := s.UpsertUserProfile(ctx, principal, "operator", profileJSON); err != nil {
+		t.Fatalf("UpsertUserProfile: %v", err)
+	}
+	gotProfile, found, err := s.GetUserProfile(ctx, principal)
+	if err != nil || !found || len(gotProfile) == 0 {
+		t.Fatalf("GetUserProfile: found=%v err=%v", found, err)
+	}
+
+	// Saved repositories round-trip
+	snap := []byte(`{"id":"pocketbase/pocketbase","slug":"pocketbase/pocketbase"}`)
+	if err := s.UpsertSavedRepository(ctx, principal, "operator", 510607652, "pocketbase/pocketbase", snap); err != nil {
+		t.Fatalf("UpsertSavedRepository: %v", err)
+	}
+	saved, err := s.ListSavedRepositories(ctx, principal, 20)
+	if err != nil || len(saved) != 1 || saved[0].Slug != "pocketbase/pocketbase" {
+		t.Fatalf("ListSavedRepositories: err=%v saved=%+v", err, saved)
+	}
+	if err := s.DeleteSavedRepository(ctx, principal, "pocketbase/pocketbase"); err != nil {
+		t.Fatalf("DeleteSavedRepository: %v", err)
+	}
+	saved, err = s.ListSavedRepositories(ctx, principal, 20)
+	if err != nil || len(saved) != 0 {
+		t.Fatalf("expected 0 saved after delete: err=%v saved=%+v", err, saved)
+	}
+
+	// Triage events round-trip
+	if err := s.InsertTriageEvent(ctx, principal, "operator", 510607652, "pocketbase/pocketbase", "skip", []string{"setup_too_heavy"}); err != nil {
+		t.Fatalf("InsertTriageEvent: %v", err)
+	}
+	events, err := s.ListRecentTriageEvents(ctx, principal, 10)
+	if err != nil || len(events) != 1 || events[0].Action != "skip" || len(events[0].Reasons) != 1 || events[0].Reasons[0] != "setup_too_heavy" {
+		t.Fatalf("ListRecentTriageEvents: err=%v events=%+v", err, events)
+	}
+
+	// Clean up synthetic test principal (cascades to profiles, saved, events)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM users WHERE principal_id = $1`, principal)
 }
