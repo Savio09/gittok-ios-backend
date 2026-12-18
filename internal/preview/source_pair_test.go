@@ -58,11 +58,17 @@ func TestSourcePairRejectsCoincidences(t *testing.T) {
 }
 
 func TestNamespaceAndDisplayBranch(t *testing.T) {
-    cpp:=crawler.SourceFile{Path:"battery.cpp",Content:"namespace app::battery {\nint read_level(int n) {\n return n*2;\n}\nint report_battery(int n) {\n return read_level(n);\n}\n}\n"}
-    if b,_:=readingPair(cpp,".cpp","battery");len(b)!=2||b[1].Start!=2 {t.Fatalf("missing same namespace path: %+v",b)}
-    cpp.Content=strings.Replace(cpp.Content,"int report_battery","}\nnamespace client {\nint report_battery",1)
-    if b,_:=readingPair(cpp,".cpp","battery");len(b)!=0 {t.Fatal("joined different namespaces")}
-    js:=crawler.SourceFile{Path:"display.js",Content:"function viewerSize(platform) {\n  if (platform === 'windows') {\n    return { width: w, height: h };\n  }\n  return defaults;\n}\nfunction chooseSize() {\n  const { width, height } = viewerSize('windows');\n}\n"}
-    b,_:=readingPair(js,".js","display")
-    if len(b)!=2||!strings.Contains(b[0].Explanation,"windows")||b[1].FocusStart!=2||b[1].FocusEnd!=3||!strings.Contains(b[1].Explanation,"width") {t.Fatalf("no explanation for the selected branch: %+v",b)}
+	cpp := crawler.SourceFile{Path: "battery.cpp", Content: "namespace app::battery {\nint read_level(int n) {\n return n*2;\n}\nint report_battery(int n) {\n return read_level(n);\n}\n}\n"}
+	if b, _ := readingPair(cpp, ".cpp", "battery"); len(b) != 2 || b[1].Start != 2 {
+		t.Fatalf("missing same namespace path: %+v", b)
+	}
+	cpp.Content = strings.Replace(cpp.Content, "int report_battery", "}\nnamespace client {\nint report_battery", 1)
+	if b, _ := readingPair(cpp, ".cpp", "battery"); len(b) != 0 {
+		t.Fatal("joined different namespaces")
+	}
+	js := crawler.SourceFile{Path: "display.js", Content: "function viewerSize(platform) {\n  if (platform === 'windows') {\n    return { width: w, height: h };\n  }\n  return defaults;\n}\nfunction chooseSize() {\n  const { width, height } = viewerSize('windows');\n}\n"}
+	b, _ := readingPair(js, ".js", "display")
+	if len(b) != 2 || !strings.Contains(b[0].Explanation, "windows") || b[1].FocusStart != 2 || b[1].FocusEnd != 3 || !strings.Contains(b[1].Explanation, "width") {
+		t.Fatalf("no explanation for the selected branch: %+v", b)
+	}
 }
