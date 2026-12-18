@@ -137,6 +137,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	var personalization PersonalizationStore
 	var aiStore AIWalkthroughStore
 	var githubStore GitHubConnectionStore
+	var sandboxWorkerStore SandboxWorkerStore
 	var dbPing func(context.Context) error
 	persistence := "disk"
 	if db != nil {
@@ -144,6 +145,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		personalization = db
 		aiStore = db
 		githubStore = db
+		sandboxWorkerStore = db
 		dbPing = db.Ping
 		persistence = "postgres"
 	}
@@ -172,7 +174,8 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	}
 	enhanceHandler := handleEnhanceWalkthrough(preview.service, cfg.AI, aiStore, nil)
 	githubOAuth := newGitHubOAuthService(cfg.GitHubOAuth, githubStore)
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithFeatures(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	sandboxWorker := newSandboxWorkerHandler(cfg.Auth.OperatorToken, sandboxWorkerStore)
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithSandbox(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, sandboxWorker, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
@@ -246,6 +249,10 @@ func newObservedRouterWithAI(logger *slog.Logger, feedSvc interface{ Handler() h
 }
 
 func newObservedRouterWithFeatures(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, githubOAuth *githubOAuthService, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterWithSandbox(logger, feedSvc, previewSvc, verifier, isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, nil, storyHandlers...)
+}
+
+func newObservedRouterWithSandbox(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, githubOAuth *githubOAuthService, sandboxWorker *sandboxWorkerHandler, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -299,6 +306,10 @@ func newObservedRouterWithFeatures(logger *slog.Logger, feedSvc interface{ Handl
 		handle("DELETE /v1/github/connection", verifier.Require(githubOAuth.handleDeleteConnection()))
 		handle("POST /v1/github/oauth/start", verifier.Require(githubOAuth.handleOAuthStart()))
 		handle("GET /v1/github/oauth/callback", githubOAuth.handleOAuthCallback())
+	}
+	if sandboxWorker != nil {
+		handle("POST /v1/internal/sandbox/claim", sandboxWorker.handleClaim())
+		handle("POST /v1/internal/sandbox/complete", sandboxWorker.handleComplete())
 	}
 	if feedSvc != nil {
 		handle("GET /v1/feed", verifier.Optional(feedSvc.Handler()))
@@ -385,6 +396,7 @@ func previewServiceWithStore(ctx context.Context, cfg config.Config, db *store.P
 			return configuredPreview{}, fmt.Errorf("persistent preview cache: %w", err)
 		}
 		svc.UseWalkthroughArtifacts(db)
+		svc.UseSandboxStore(db)
 		cacheDesc = fmt.Sprintf("postgres, TTL %s", limits.TTL)
 	} else {
 		cache, err := analysis.OpenPreviewCache(dir, limits, time.Now)

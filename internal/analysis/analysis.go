@@ -87,6 +87,7 @@ type Service struct {
 	traceDir             string
 	readerDir            string
 	artifacts            WalkthroughArtifactStore
+	sandboxStore         SandboxObservationStore
 	indexSocket          string
 	github               GitHub
 	timeout              time.Duration

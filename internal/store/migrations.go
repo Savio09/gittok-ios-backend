@@ -114,6 +114,34 @@ CREATE TABLE IF NOT EXISTS github_connections (
 	connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS runtime_observations (
+	repo_id BIGINT NOT NULL,
+	commit_sha TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	recipe TEXT NOT NULL,
+	status TEXT NOT NULL,
+	payload_json JSONB NOT NULL,
+	observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (repo_id, commit_sha)
+);
+
+CREATE TABLE IF NOT EXISTS sandbox_jobs (
+	repo_id BIGINT NOT NULL,
+	commit_sha TEXT NOT NULL,
+	slug TEXT NOT NULL,
+	recipe TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'queued',
+	worker_id TEXT,
+	error_message TEXT,
+	attempts INT NOT NULL DEFAULT 0,
+	claimed_at TIMESTAMPTZ,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	PRIMARY KEY (repo_id, commit_sha)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sandbox_jobs_status_created ON sandbox_jobs (status, created_at ASC);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {

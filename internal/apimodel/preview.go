@@ -217,7 +217,37 @@ type RepoPreview struct {
 	SetupSummary        *SetupSummary          `json:"setup_summary,omitempty"`
 	Architecture        *CodeArchitecture      `json:"architecture,omitempty"`
 	NarratedWalkthrough *NarratedWalkthrough   `json:"narrated_walkthrough,omitempty"`
+	Sandbox             *SandboxStatus         `json:"sandbox,omitempty"`
 	Sections            []Section              `json:"sections,omitempty"`
+}
+
+// RuntimeObservation is a verified, commit-pinned execution transcript captured
+// inside an ephemeral, network-isolated container sandbox.
+type RuntimeObservation struct {
+	ObservationID string       `json:"observation_id"`
+	RepoID        int64        `json:"repo_id"`
+	Slug          string       `json:"slug"`
+	Commit        string       `json:"commit"`
+	Recipe        string       `json:"recipe"`
+	Command       string       `json:"command"`
+	ExitCode      int          `json:"exit_code"`
+	Stdout        string       `json:"stdout,omitempty"`
+	Stderr        string       `json:"stderr,omitempty"`
+	DurationMS    int          `json:"duration_ms"`
+	Isolation     string       `json:"isolation"`
+	ObservedAt    string       `json:"observed_at"`
+	EvidenceMode  EvidenceMode `json:"evidence_mode"`
+}
+
+// SandboxStatus reports honest sandbox eligibility and any commit-matched
+// observed runtime transcript for a repository preview.
+type SandboxStatus struct {
+	Eligibility  string              `json:"eligibility"` // eligible_cli | eligible_library | eligible_web | static_only
+	Recipe       string              `json:"recipe,omitempty"`
+	Reason       string              `json:"reason"`
+	Status       string              `json:"status"`        // observed_running | queued | not_executed
+	EvidenceMode EvidenceMode        `json:"evidence_mode"` // observed_running | not_executed
+	Observation  *RuntimeObservation `json:"observation,omitempty"`
 }
 
 // NarratedWalkthrough is a structured, commit-pinned multi-beat audio/visual
