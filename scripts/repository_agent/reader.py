@@ -129,8 +129,13 @@ def packets(docs):
                 ("![", "[![", ".. image::", ":target:", "<", "<!--", "https://")
             ):
                 continue
+            branch = bool(re.match(r"^(?:if|while)\b", text)) and bool(
+                re.search(r"&&|\band\b|\|\|", text)
+            )
             if code:
-                if not DEFINITION.search(text):
+                if text.startswith(("//", "#", "/*", "*")) or (
+                    not branch and not DEFINITION.search(text)
+                ):
                     continue
                 rank = (
                     0
@@ -151,7 +156,9 @@ def packets(docs):
                     else 1
                 )
             span = [text]
-            if (code and re.search(r"\b(def|function|func|fn)\b", text)) or (
+            if (
+                code and (branch or re.search(r"\b(def|function|func|fn)\b", text))
+            ) or (
                 not code
                 and not path.lower().endswith(
                     (".toml", ".json", ".yml", ".yaml", ".mod")
@@ -173,6 +180,8 @@ def packets(docs):
                     span.append(nextline)
                     if nextline.startswith("return") or nextline.endswith("."):
                         break
+            if code and branch and len(span) > 1:
+                rank = -1
             candidates.append((rank, i + 1, "\n".join(span)))
         best = sorted(candidates)[: 5 if code else 6]
         for _, line, text in sorted(best, key=lambda item: item[1]):
@@ -280,6 +289,18 @@ def audit(kind, note, ref, lines):
         )
     ):
         return None
+    if kind == "behavior":
+        quote = row["quote"].lower()
+        if quote.startswith(("//", "#", "/*")):
+            return None
+        if re.search(
+            r"(?i)\b(all|every|always|never|entire|guarantees?)\b", text
+        ) and not re.search(r"\b(all|every|always|never|entire)\b", quote):
+            return None
+        if re.search(r"(?i)\b(returns?|returning)\b", text) and "return" not in quote:
+            return None
+        if re.search(r"(?i)\bpromises?\b", text) and "promise" not in quote:
+            return None
     if kind == "setup":
         numbers = r"\b[0-9]+(?:\.[0-9]+)*\b"
         if set(re.findall(numbers, text)) - set(re.findall(numbers, row["quote"])):
@@ -377,7 +398,7 @@ def explore(job, inventory, read):
                 "Project "
                 + job["slug"]
                 + ". Give three independent notes for someone deciding whether to contribute. "
-                "For behavior, pick one real function. Name it and say what it produces and why a user would need it. Omit implementation syntax. "
+                "For behavior, pick an interesting branch, state change or return that is visible in a concrete function body. Avoid headers. "
                 "For setup, describe the runtime requirement in plain English, using only the version on the cited line. If unavailable describe a step to prepare a development checkout. "
                 "For contribute, state one documented maintainer preference if present, otherwise suggest an experiment on a concrete input. "
                 "Never say a test is missing. No commands, formatting, comparison signs, links, or invented issues. Write plain English, one sentence of at most 21 words per note. "
@@ -423,7 +444,21 @@ def explore(job, inventory, read):
                     ref = item.get("ref")
                     if ref not in references(k, prep):
                         continue
-                    accepted = audit(k, item.get("note"), int(ref), prep)
+                    note = item.get("note")
+                    if k == "behavior" and ref != "0":
+                        # A second read sees only the chosen lines. Don't let an
+                        # example elsewhere in the project leak into this fact.
+                        passage = prep[int(ref) - 1]["quote"]
+                        explanation = ask(
+                            "Explain this exact excerpt to a new contributor in a single short sentence of up to 17 words. "
+                            "Describe one visible action or condition without generalizing about the whole project. "
+                            "Prefer what triggers the action and what changes. Never infer a return type or completion guarantee. "
+                            "Use plain English, no formatting, operators, commands, or links. If unclear give an empty sentence.\n"
+                            + json.dumps(passage),
+                            shape({"sentence": {"type": "string"}}),
+                        )
+                        note = explanation.get("sentence")
+                    accepted = audit(k, note, int(ref), prep)
                     if accepted:
                         notes.append(accepted)
             if not notes:

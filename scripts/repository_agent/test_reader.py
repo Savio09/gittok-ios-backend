@@ -58,6 +58,20 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(any("bootstrap" in r["quote"] for r in rows))
         self.assertTrue(any("3.9" in r["quote"] for r in rows))
 
+    def test_comments_and_unshown_batch_returns_are_not_evidence(self):
+        rows = packets(
+            {
+                "index.js": "// Execute the function and capture the result promise\nconst result = (async () => task())();\nif (active < limit && queue.size > 0) {\n    active++;\n    queue.shift().run();\n}"
+            }
+        )
+        self.assertFalse(any(x["quote"].startswith("//") for x in rows))
+        self.assertTrue(any("queue.shift" in x["quote"] for x in rows))
+        invented = (
+            "The function returns a promise that resolves when all tasks are done."
+        )
+        for n in range(len(rows)):
+            self.assertIsNone(audit("behavior", invented, n + 1, rows))
+
     def test_version_does_not_include_the_next_manifest_field(self):
         rows = packets({"pyproject.toml": 'requires-python = ">=3.9"\nauthors = []'})
         self.assertEqual(rows[0]["quote"], 'requires-python = ">=3.9"')
@@ -112,6 +126,12 @@ class ReaderTests(unittest.TestCase):
             seen.append(prompt)
             if len(seen) == 1:
                 return {"files": ["src/demo.py", "../../secret.py", "README.md"]}
+            if len(seen) == 3:
+                self.assertNotIn("Install", prompt)
+                self.assertNotIn("demo", prompt)
+                return {
+                    "sentence": "The transform function converts input to lowercase."
+                }
             self.assertIn("source.lower", prompt)
             self.assertNotIn("never import", prompt)
             return {
@@ -125,7 +145,7 @@ class ReaderTests(unittest.TestCase):
 
         with patch("reader.ask", side_effect=decide):
             result = explore(JOB, list(files), files.__getitem__)
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(seen), 3)
         self.assertTrue(result["notes"])
         self.assertNotIn("junk.py", result["files"])
         self.assertNotIn("../../secret.py", result["files"])
