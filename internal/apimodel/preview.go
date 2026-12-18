@@ -217,6 +217,7 @@ type RepoPreview struct {
 // SetupStep is a specific upstream declaration, never a result of execution.
 // Paired Windows and Linux commands must come from the same documented table row.
 type SetupStep struct {
+	Origin  string `json:"origin,omitempty"`
 	Kind    string `json:"kind"`
 	Text    string `json:"text"`
 	Windows string `json:"windows,omitempty"`

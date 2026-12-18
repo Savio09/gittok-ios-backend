@@ -72,6 +72,9 @@ func SelectSetup(steps []apimodel.SetupStep) []apimodel.SetupStep {
 	}
 	if _, ok := best["test"]; ok {
 		delete(best, "ci")
+		if strings.EqualFold(best["guide"].Text, "Testing") || strings.EqualFold(best["guide"].Text, "Running tests") {
+			delete(best, "guide")
+		}
 	}
 	if best["prepare"].Text != "" || best["install"].Text != "" {
 		delete(best, "guide")
