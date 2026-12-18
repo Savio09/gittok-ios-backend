@@ -184,6 +184,7 @@ type SourceContext struct {
 // signals); Sections carry the deeper walkthrough. No field says where anything
 // is drawn.
 type RepoPreview struct {
+	SetupGuide    []SetupStep    `json:"setup_guide,omitempty"`
 	Recording     *Recording     `json:"recording,omitempty"`
 	IndexRevision string         `json:"index_revision,omitempty"`
 	SourceTrace   *SourceTrace   `json:"source_trace,omitempty"`
@@ -211,4 +212,13 @@ type RepoPreview struct {
 	Metrics  []Metric  `json:"metrics,omitempty"`
 	Fit      *Fit      `json:"fit,omitempty"`
 	Sections []Section `json:"sections,omitempty"`
+}
+
+// SetupStep is a specific upstream declaration, never a result of execution.
+// Paired Windows and Linux commands must come from the same documented table row.
+type SetupStep struct {
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	Windows string `json:"windows,omitempty"`
+	Source  Source `json:"source"`
 }

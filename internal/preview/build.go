@@ -32,7 +32,7 @@ type Input struct {
 // BuilderVersion identifies the preview builder's output semantics. Bump it
 // whenever ranking, schema or claim wording changes, so stored previews built
 // by an older builder are never served as current.
-const BuilderVersion = 17
+const BuilderVersion = 18
 
 // Build is pure: no GitHub requests, environment, model calls or current clock.
 func Build(in Input) apimodel.RepoPreview {
@@ -102,6 +102,7 @@ func BuildContext(ctx context.Context, in Input) apimodel.RepoPreview {
 		}
 	}
 	p.Sections = append(p.Sections, contributionSection(claims))
+	p.SetupGuide = SetupGuide(ctx, in)
 	if notes := coverageNotes(in, classification, explained, omitted); len(notes) > 0 {
 		p.Sections = append(p.Sections, apimodel.Section{Kind: apimodel.SectionDecision, Title: "Coverage notes", Body: strings.Join(notes, "\n"), EvidenceMode: apimodel.NotExecuted})
 	}

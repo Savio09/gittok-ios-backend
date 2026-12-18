@@ -1,4 +1,16 @@
 {
+  "setup_guide": [
+    {
+      "kind": "guide",
+      "text": "Build from source",
+      "source": {
+        "kind": "file",
+        "ref": "README.md",
+        "lines": "59-59",
+        "url": "https://github.com/cli/cli/blob/9490d204a2ba95434153dedce99898ce9f281426/README.md#L59-L59"
+      }
+    }
+  ],
   "id": "cli/cli",
   "owner": "cli",
   "name": "cli",

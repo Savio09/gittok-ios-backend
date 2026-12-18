@@ -1,4 +1,26 @@
 {
+  "setup_guide": [
+    {
+      "kind": "test",
+      "text": "go test ./...",
+      "source": {
+        "kind": "file",
+        "ref": "CONTRIBUTING.md",
+        "lines": "48-48",
+        "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/CONTRIBUTING.md#L48-L48"
+      }
+    },
+    {
+      "kind": "guide",
+      "text": "Prerequisites",
+      "source": {
+        "kind": "file",
+        "ref": "CONTRIBUTING.md",
+        "lines": "14-14",
+        "url": "https://github.com/pocketbase/pocketbase/blob/7f2773ec234b62d0b80ca47c508397cb3d0da3ea/CONTRIBUTING.md#L14-L14"
+      }
+    }
+  ],
   "id": "pocketbase/pocketbase",
   "owner": "pocketbase",
   "name": "pocketbase",
