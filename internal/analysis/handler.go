@@ -81,6 +81,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		s.attachArchitecture(&p)
 		s.attachNarratedWalkthrough(r.Context(), &p)
+		s.attachSandboxStatus(r.Context(), &p)
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }
