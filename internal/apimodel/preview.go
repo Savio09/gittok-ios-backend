@@ -209,10 +209,10 @@ type RepoPreview struct {
 	GitHubURL    string       `json:"github_url"`
 	License      string       `json:"license,omitempty"`
 
-	Media        *Media                 `json:"media,omitempty"`
-	Signals      []Signal               `json:"signals,omitempty"`
-	Metrics      []Metric               `json:"metrics,omitempty"`
-	Fit          *Fit                   `json:"fit,omitempty"`
+	Media               *Media                 `json:"media,omitempty"`
+	Signals             []Signal               `json:"signals,omitempty"`
+	Metrics             []Metric               `json:"metrics,omitempty"`
+	Fit                 *Fit                   `json:"fit,omitempty"`
 	Readiness           *ContributionReadiness `json:"readiness,omitempty"`
 	SetupSummary        *SetupSummary          `json:"setup_summary,omitempty"`
 	Architecture        *CodeArchitecture      `json:"architecture,omitempty"`

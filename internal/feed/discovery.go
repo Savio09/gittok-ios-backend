@@ -45,15 +45,15 @@ type DiscoveryService struct {
 	hydrator        PreviewHydrator
 	personalization PersonalizationReader
 	seedSlugs       []string
-	catalogTTL  time.Duration
-	ttl         time.Duration
-	now         func() time.Time
-	interval    time.Duration
-	gate        chan struct{}
-	mu          sync.Mutex
-	cache       map[discoveryCursor]discoveryCacheEntry
-	queryCache  map[querySearchKey]discoveryCacheEntry
-	lastRequest time.Time // owned by gate, including failures
+	catalogTTL      time.Duration
+	ttl             time.Duration
+	now             func() time.Time
+	interval        time.Duration
+	gate            chan struct{}
+	mu              sync.Mutex
+	cache           map[discoveryCursor]discoveryCacheEntry
+	queryCache      map[querySearchKey]discoveryCacheEntry
+	lastRequest     time.Time // owned by gate, including failures
 }
 
 func NewDiscoveryService(search RepositorySearcher, ttl time.Duration) *DiscoveryService {

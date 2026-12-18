@@ -667,14 +667,14 @@ func buildVerbatimSourceBeat(slug, commit, filePath, content string) (apimodel.S
 	spokenFile := SanitizeForSpeech(path.Base(filePath))
 	narration := SanitizeForSpeech(fmt.Sprintf("Under the hood, here is a verbatim excerpt from %s. Tap read supporting source to jump straight to these exact lines on GitHub.", spokenFile))
 	claim := apimodel.Claim{
-		ID:          "nw-hood",
-		Label:       "Under the hood: " + path.Base(filePath),
-		Source:      apimodel.Source{Kind: apimodel.SourceFile, Ref: filePath, Lines: fmt.Sprintf("%d-%d", startLine, endLine), URL: url},
-		Excerpt:     excerpt,
-		Explanation: "Verbatim lines taken from the inspected commit without modification.",
-		Supports:    narration,
-		Limit:       "Shown verbatim from static source inspection; code was not executed.",
-		Confidence:  apimodel.Confident,
+		ID:             "nw-hood",
+		Label:          "Under the hood: " + path.Base(filePath),
+		Source:         apimodel.Source{Kind: apimodel.SourceFile, Ref: filePath, Lines: fmt.Sprintf("%d-%d", startLine, endLine), URL: url},
+		Excerpt:        excerpt,
+		Explanation:    "Verbatim lines taken from the inspected commit without modification.",
+		Supports:       narration,
+		Limit:          "Shown verbatim from static source inspection; code was not executed.",
+		Confidence:     apimodel.Confident,
 		EvidenceStatus: apimodel.EvidenceSupported,
 		Visual: &apimodel.StoryVisual{
 			Kind:  "source",

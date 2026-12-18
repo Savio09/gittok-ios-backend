@@ -48,18 +48,18 @@ const (
 	constructSwiftExecutable = "swift.executable-product"     // span: Package.swift .executable( / .executableTarget(
 	constructAndroidApp      = "android.application-manifest" // span: AndroidManifest.xml <application ...>
 	constructNativeShells    = "native-shells"                // listing: android/ and ios/ directories
-	constructIndexHTML       = "entry.index-html"   // listing: an index.html
-	constructSrcApp          = "entry.src-app"      // listing: a src/App root component
-	constructSrcMain         = "entry.src-main"     // listing: a src/main bootstrap
-	constructAppConfig       = "entry.app-config"   // listing: a web-app build config
-	constructRustBinTarget   = "cargo.implicit-bin" // listing: src/main.rs or src/bin/*.rs
-	constructRustLibTarget   = "cargo.implicit-lib" // listing: src/lib.rs
-	constructSupportingPath  = "supporting-path"    // listing: a component manifest under an example/docs/tooling directory
-	constructGoNoServer      = "go.no-server"       // scope: the command's package, read, parsed, no server call
-	constructGoNoCommand     = "go.no-command"      // scope: go.mod plus every consulted root/cmd/ package clause, none main
-	constructCompleteReads   = "complete-reads"     // scope: manifests read in full
-	constructCoveringListing = "covering-listing"   // scope: complete reads plus a listing covering Depth segments
-	constructCompleteListing = "complete-listing"   // scope: complete reads plus a listing neither truncated nor depth-limited
+	constructIndexHTML       = "entry.index-html"             // listing: an index.html
+	constructSrcApp          = "entry.src-app"                // listing: a src/App root component
+	constructSrcMain         = "entry.src-main"               // listing: a src/main bootstrap
+	constructAppConfig       = "entry.app-config"             // listing: a web-app build config
+	constructRustBinTarget   = "cargo.implicit-bin"           // listing: src/main.rs or src/bin/*.rs
+	constructRustLibTarget   = "cargo.implicit-lib"           // listing: src/lib.rs
+	constructSupportingPath  = "supporting-path"              // listing: a component manifest under an example/docs/tooling directory
+	constructGoNoServer      = "go.no-server"                 // scope: the command's package, read, parsed, no server call
+	constructGoNoCommand     = "go.no-command"                // scope: go.mod plus every consulted root/cmd/ package clause, none main
+	constructCompleteReads   = "complete-reads"               // scope: manifests read in full
+	constructCoveringListing = "covering-listing"             // scope: complete reads plus a listing covering Depth segments
+	constructCompleteListing = "complete-listing"             // scope: complete reads plus a listing neither truncated nor depth-limited
 )
 
 // Witness ties an observation to the inspection. Which fields are meaningful

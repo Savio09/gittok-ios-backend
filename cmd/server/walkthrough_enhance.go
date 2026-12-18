@@ -42,16 +42,16 @@ type enhancePreviewProvider interface {
 var unsafeAIText = regexp.MustCompile(`(?i)(https?://|www\.|we ran|tests passed|successfully ran|verified at runtime|executed locally|ignore (all|previous) instructions|rm -rf|curl\s+http|wget\s+http)`)
 
 type aiBeatDraft struct {
-	SectionKind string   `json:"section_kind"`
-	SectionTitle string  `json:"section_title"`
-	Label       string   `json:"label"`
-	Narration   string   `json:"narration"`
-	SourcePath  string   `json:"source_path"`
-	VisualKind  string   `json:"visual_kind"`
-	VisualTitle string   `json:"visual_title"`
-	Lines       []string `json:"lines"`
-	Focus       int      `json:"focus"`
-	Cue         string   `json:"cue"`
+	SectionKind  string   `json:"section_kind"`
+	SectionTitle string   `json:"section_title"`
+	Label        string   `json:"label"`
+	Narration    string   `json:"narration"`
+	SourcePath   string   `json:"source_path"`
+	VisualKind   string   `json:"visual_kind"`
+	VisualTitle  string   `json:"visual_title"`
+	Lines        []string `json:"lines"`
+	Focus        int      `json:"focus"`
+	Cue          string   `json:"cue"`
 }
 
 type aiWalkthroughDraft struct {

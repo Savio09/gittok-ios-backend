@@ -13,14 +13,14 @@ import (
 // Tier-2 degrades gracefully while Tier-1 $0 code-derived walkthroughs remain
 // 100% active.
 type AIConfig struct {
-	BaseURL              string
-	APIKey               string
-	Model                string
-	Provider             string
-	BudgetMicros         int64
-	BudgetWindow         string
-	MaxRepoMicros        int64
-	DailyUserLimit       int
+	BaseURL                string
+	APIKey                 string
+	Model                  string
+	Provider               string
+	BudgetMicros           int64
+	BudgetWindow           string
+	MaxRepoMicros          int64
+	DailyUserLimit         int
 	InputMicrosPerMillion  int64
 	OutputMicrosPerMillion int64
 }
