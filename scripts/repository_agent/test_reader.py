@@ -42,6 +42,36 @@ class ReaderTests(unittest.TestCase):
         ]
         self.assertEqual(set(manifest(entries)), set(paths[:4]))
 
+    def test_developer_context_survives_many_implementation_files(self):
+        files = {
+            f"src/lib{i}.py": "def foo():\n    return 42\n" * 100 for i in range(8)
+        }
+        files.update(
+            {
+                "README-hacking.md": "changes we can accept. Generally, we are not keen on new features.\n| Prepare virtualenv | make bootstrap |",
+                "pyproject.toml": 'requires-python = ">=3.9"',
+            }
+        )
+        rows = packets(files)
+        self.assertLessEqual(len(rows), 55)
+        self.assertTrue(any("new features" in r["quote"] for r in rows))
+        self.assertTrue(any("bootstrap" in r["quote"] for r in rows))
+        self.assertTrue(any("3.9" in r["quote"] for r in rows))
+
+    def test_version_does_not_include_the_next_manifest_field(self):
+        rows = packets({"pyproject.toml": 'requires-python = ">=3.9"\nauthors = []'})
+        self.assertEqual(rows[0]["quote"], 'requires-python = ">=3.9"')
+
+    def test_version_must_be_in_cited_span(self):
+        lines = packets(
+            {
+                "pyproject.toml": '[build-system]\nrequires = ["hatchling"]\n\nrequires-python = ">=3.9"'
+            }
+        )
+        self.assertIsNone(
+            audit("setup", "The project requires Python 3.9 or later.", 1, lines)
+        )
+
     def test_report_uses_original_line_nos_and_ignores_generated_commands(self):
         lines = packets(
             {
@@ -86,10 +116,10 @@ class ReaderTests(unittest.TestCase):
             self.assertNotIn("never import", prompt)
             return {
                 "behavior": {
-                    "ref": 1,
+                    "ref": "1",
                     "note": "The transform function converts input to lowercase.",
                 },
-                "setup": {"ref": 4, "note": "The package is installed with pip."},
+                "setup": {"ref": "4", "note": "The package is installed with pip."},
                 "contribute": {"ref": 9999, "note": "Change the release."},
             }
 

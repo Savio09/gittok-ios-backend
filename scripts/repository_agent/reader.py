@@ -36,7 +36,7 @@ PRIVATE = re.compile(
     r"(?i)(?:password|secret|api[_-]?key|access[_-]?token|bearer\s|private key|gh[pousr]_|sk-[a-z0-9_-]{20})"
 )
 SETUP = re.compile(
-    r"(?i)\b(?:install|setup|bootstr[a]p|venv|requires-python|requires|development|dependencies|prerequisites|pytest|build|make test|npm ci|npm test|rust-version|python3)\b"
+    r"(?i)\b(?:install|setup|bootstrap|virtualenv|venv|requires-python|requirements-dev|node|engines|requires|development|dependencies|prerequisites|pytest|build|make test|npm ci|npm test|rust-version|python3)\b"
 )
 SOURCE = re.compile(
     r"\.(?:py|go|jsx?|tsx?|mjs|cjs|rs|swift|c|cpp|rb|java|kt|cs)$", re.IGNORECASE
@@ -45,7 +45,7 @@ DEFINITION = re.compile(
     r"(?:\b(?:def|func|fn|class|function|return|assert|export|test|describe|it|expect)\b|=>)"
 )
 HELP = re.compile(
-    r"(?i)\b(?:contribut\w*|encourage|patch\w*|pull request\w*|please|bug\w*|must|tests?|issues?)\b"
+    r"(?i)\b(?:contribut\w*|new features|we welcome|we accept|encourage|patch\w*|pull request\w*|please|bug\w*|must|tests?|issues?)\b"
 )
 KINDS = ("behavior", "setup", "contribute")
 
@@ -109,31 +109,115 @@ def priority(name):
 
 
 def packets(docs):
-    """Small original line references, distributed across the selected files."""
+    """Reserve space for development docs, the manifest and production code."""
     rows = []
     for path, body in docs.items():
+        code = bool(SOURCE.search(path))
         candidates = []
-        for number, line in enumerate(body.split("\n"), 1):
+        lines = body.split("\n")
+        for i, line in enumerate(lines):
             text = line.strip()
             if (
                 not 6 <= len(text) <= 190
                 or not text.isprintable()
                 or PRIVATE.search(text)
+                or "@" in text
+                and "email" in text.lower()
             ):
                 continue
             if text.startswith(
                 ("![", "[![", ".. image::", ":target:", "<", "<!--", "https://")
             ):
                 continue
-            if SOURCE.search(path):
-                rank = 0 if DEFINITION.search(text) else 2
+            if code:
+                if not DEFINITION.search(text):
+                    continue
+                rank = (
+                    0
+                    if re.search(
+                        r"\b(def|func|fn|function|return|assert|export)\b", text
+                    )
+                    else 1
+                )
             else:
-                rank = 0 if SETUP.search(text) or HELP.search(text) else 1
-            candidates.append((rank, number, text))
-        best = sorted(candidates)[:22]
+                if not SETUP.search(text) and not HELP.search(text):
+                    continue
+                rank = (
+                    0
+                    if re.search(
+                        r"(?i)requires-python|rust-version|\"node\"|make bootstrap|virtualenv|requirements-dev|new features|pull requests?|contribut|bug fix|pytest|npm test",
+                        text,
+                    )
+                    else 1
+                )
+            span = [text]
+            if (code and re.search(r"\b(def|function|func|fn)\b", text)) or (
+                not code
+                and not path.lower().endswith(
+                    (".toml", ".json", ".yml", ".yaml", ".mod")
+                )
+                and not text.startswith(("#", "|", "-", "*"))
+                and not text.endswith((".", "!"))
+            ):
+                for following in lines[i + 1 : i + 3]:
+                    nextline = following.strip()
+                    if (
+                        not nextline
+                        or len(" ".join(span)) + len(nextline) > 255
+                        or not nextline.isprintable()
+                        or PRIVATE.search(nextline)
+                        or "@" in nextline
+                        and "email" in nextline.lower()
+                    ):
+                        break
+                    span.append(nextline)
+                    if nextline.startswith("return") or nextline.endswith("."):
+                        break
+            candidates.append((rank, i + 1, "\n".join(span)))
+        best = sorted(candidates)[: 5 if code else 6]
         for _, line, text in sorted(best, key=lambda item: item[1]):
             rows.append({"path": path, "line": line, "quote": text})
-    return rows
+    return rows[:55]
+
+
+def references(kind, rows):
+    ids = []
+    for i, row in enumerate(rows, 1):
+        text = row["quote"]
+        code = bool(SOURCE.search(row["path"]))
+        if kind == "setup":
+            if not code and SETUP.search(text) and not text.startswith("#"):
+                ids.append(str(i))
+        elif kind == "behavior":
+            if code and "test" not in row["path"].lower():
+                ids.append(str(i))
+        elif (not code and HELP.search(text) and not text.startswith("#")) or code:
+            ids.append(str(i))
+    if kind == "setup":
+        # Anchor runtime claims to an actual version declaration, never build tools.
+        exact = [
+            n
+            for n in ids
+            if re.search(
+                r'(?i)^(?:requires-python|rust-version|"node"|go\s+\d)',
+                rows[int(n) - 1]["quote"],
+            )
+        ]
+        if exact:
+            ids = exact
+    if kind == "contribute":
+        policy = [
+            n
+            for n in ids
+            if not SOURCE.search(rows[int(n) - 1]["path"])
+            and re.search(
+                r"(?i)\b(?:new features|bug fixes|contributions?|pull requests?|patches)\b",
+                rows[int(n) - 1]["quote"],
+            )
+        ]
+        if policy:
+            ids = policy
+    return ids + ["0"]
 
 
 def ask(prompt, schema):
@@ -184,7 +268,7 @@ def audit(kind, note, ref, lines):
         or not isinstance(note, str)
     ):
         return None
-    text = note.strip()
+    text = note.strip().replace(chr(96), "")
     row = lines[ref - 1]
     if (
         not 14 <= len(text) <= 235
@@ -196,6 +280,10 @@ def audit(kind, note, ref, lines):
         )
     ):
         return None
+    if kind == "setup":
+        numbers = r"\b[0-9]+(?:\.[0-9]+)*\b"
+        if set(re.findall(numbers, text)) - set(re.findall(numbers, row["quote"])):
+            return None
     if kind == "setup" and not SETUP.search(row["quote"]):
         return None
     return dict(kind=kind, summary=text, **row)
@@ -217,7 +305,7 @@ def explore(job, inventory, read):
     class Plan(Node):
         def exec(self, _):
             prompt = (
-                "Choose up to 7 files to understand "
+                "Choose up to 5 files to understand "
                 + job["slug"]
                 + ". Pick the main implementation, a focused test, the root README, environment manifest and developer or contribution guide. Prefer application code over tooling. Use exact file names in this inventory.\n"
                 + json.dumps(files)
@@ -230,7 +318,7 @@ def explore(job, inventory, read):
                             "type": "array",
                             "items": {"type": "string"},
                             "minItems": 1,
-                            "maxItems": 7,
+                            "maxItems": 5,
                         }
                     }
                 ),
@@ -243,13 +331,17 @@ def explore(job, inventory, read):
                     for name in result.get("files", [])
                     if isinstance(name, str) and name in files
                 )
-            )[:7]
+            )[:5]
             if not chosen:
                 raise ValueError("no valid model file choices")
-            for path in files:
+            for path in sorted(
+                files, key=lambda x: (x.count("/"), x.lower() == "makefile", x)
+            ):
                 if (
-                    priority(path) < 2
-                    and path.count("/") == 0
+                    (
+                        (priority(path) < 2 and path.count("/") == 0)
+                        or path.startswith(".github/workflows/")
+                    )
                     and path not in chosen
                     and len(chosen) < 10
                 ):
@@ -285,28 +377,53 @@ def explore(job, inventory, read):
                 "Project "
                 + job["slug"]
                 + ". Give three independent notes for someone deciding whether to contribute. "
-                "For behavior, explain one specific input, transformation and result visible in production code. "
-                "For setup, explain a documented prerequisite or developer setup step, distinct from installing the published package. "
-                "For contribute, suggest one concrete test or small change tied to the cited function or explicit maintainer policy. "
-                "Avoid invented issues and instructions. Write plain English, one sentence of at most 23 words per note. "
+                "For behavior, pick one real function. Name it and say what it produces and why a user would need it. Omit implementation syntax. "
+                "For setup, describe the runtime requirement in plain English, using only the version on the cited line. If unavailable describe a step to prepare a development checkout. "
+                "For contribute, state one documented maintainer preference if present, otherwise suggest an experiment on a concrete input. "
+                "Never say a test is missing. No commands, formatting, comparison signs, links, or invented issues. Write plain English, one sentence of at most 21 words per note. "
                 "Each ref is the leading integer on the single most relevant evidence line. Use ref 0 and an empty note if unsupported.\n"
             )
+            choices = {k: references(k, rows) for k in KINDS}
             prev = None
             for number, row in enumerate(rows, 1):
                 if row["path"] != prev:
                     prev = row["path"]
                     prompt += "\nFile " + prev + "\n"
-                prompt += str(number) + " " + row["quote"] + "\n"
+                roles = [k for k in KINDS if str(number) in choices[k]]
+                if roles:
+                    prompt += (
+                        str(number)
+                        + " "
+                        + "/".join(roles)
+                        + " "
+                        + row["quote"].replace("\n", " ")
+                        + "\n"
+                    )
             if len(prompt.encode()) > 19300:
                 raise ValueError("excessive context")
-            item = shape({"ref": {"type": "integer"}, "note": {"type": "string"}})
-            return ask(prompt, shape({k: item for k in KINDS}))
+            return ask(
+                prompt,
+                shape(
+                    {
+                        k: shape(
+                            {
+                                "ref": {"type": "string", "enum": references(k, rows)},
+                                "note": {"type": "string"},
+                            }
+                        )
+                        for k in KINDS
+                    }
+                ),
+            )
 
         def post(self, state, prep, result):
             notes = []
             for k in KINDS:
                 if isinstance(item := result.get(k), dict):
-                    accepted = audit(k, item.get("note"), item.get("ref"), prep)
+                    ref = item.get("ref")
+                    if ref not in references(k, prep):
+                        continue
+                    accepted = audit(k, item.get("note"), int(ref), prep)
                     if accepted:
                         notes.append(accepted)
             if not notes:
