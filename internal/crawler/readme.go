@@ -146,6 +146,16 @@ func readmeEvidence(f SourceFile) (purpose, example Witness) {
 		passage := span(a, i, "readme.quote")
 		if usefulProse(passage.Quote) {
 			purpose = passage
+			// A short tagline can be jargon. Keep the adjacent use case
+			// with it, without drifting into installation or another heading.
+			if strings.HasPrefix(t, "> ") && len(passage.Quote) < 80 && i+1 < len(lines) && text(i) == "" {
+				next := strings.ToLower(text(i + 1))
+				if strings.HasPrefix(next, "useful for ") || strings.HasPrefix(next, "use it ") || strings.HasPrefix(next, "use this ") {
+					if combined := span(a, i+2, "readme.quote"); len(combined.Quote) <= 300 && usefulProse(combined.Quote) && !strings.Contains(combined.Quote, "<!--") {
+						purpose = combined
+					}
+				}
+			}
 		}
 	}
 	return

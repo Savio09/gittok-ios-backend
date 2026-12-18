@@ -1,6 +1,7 @@
 package apimodel
 
-// SourceTrace cites repository code in call order at one verified Git revision.
+// SourceTrace cites a reading path at one verified Git revision. Origin distinguishes
+// documented examples from indexed calls.
 type SourceTrace struct {
 	Origin               string       `json:"origin,omitempty"`
 	RepoID               int64        `json:"repo_id"`

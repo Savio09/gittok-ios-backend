@@ -118,7 +118,7 @@ func (s *Service) render(ctx context.Context, a Result) (apimodel.RepoPreview, e
 		return apimodel.RepoPreview{}, err
 	}
 	if a.Inspection.Revision.Resolved {
-		s.attachEvidence(&p, a.Inspection.Revision.Ref)
+		s.attachPreviewEvidence(&p, a.Inspection.Revision.Ref, a.snapshot)
 	}
 	return p, nil
 }
@@ -134,9 +134,22 @@ func (s *Service) CachedSource(repoID int64, owner, name, commit, policySHA256 s
 }
 
 func (s *Service) cachedPreview(key CacheKey) (apimodel.RepoPreview, bool) {
-	p, commit, ok := s.cache.getWithRevision(key)
+	entry, ok := s.cache.getEntry(key)
 	if ok {
-		s.attachEvidence(&p, commit)
+		s.attachPreviewEvidence(&entry.Preview, entry.Commit, entry.snapshot)
 	}
-	return p, ok
+	return entry.Preview, ok
+}
+
+// Rebuild a reading path only from the sealed acquisition at this revision.
+// Operator-published traces and the on-demand worker take precedence.
+func (s *Service) attachPreviewEvidence(p *apimodel.RepoPreview, commit string, snapshot SourceSnapshot) {
+	s.attachEvidence(p, commit)
+	if !s.publicOnly || p.SourceTrace != nil || p.IndexRevision != "" || p.Recording != nil || p.Language != "JavaScript" {
+		return
+	}
+	in, err := snapshot.PreviewInput()
+	if err == nil && in.Inspection.Revision.Ref == commit {
+		p.SourceTrace = preview.ExampleTrace(in, *p)
+	}
 }
