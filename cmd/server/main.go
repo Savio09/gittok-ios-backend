@@ -136,12 +136,14 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 	var accounts AccountStore
 	var personalization PersonalizationStore
 	var aiStore AIWalkthroughStore
+	var githubStore GitHubConnectionStore
 	var dbPing func(context.Context) error
 	persistence := "disk"
 	if db != nil {
 		accounts = db
 		personalization = db
 		aiStore = db
+		githubStore = db
 		dbPing = db.Ping
 		persistence = "postgres"
 	}
@@ -153,6 +155,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 			return err == nil && avail
 		}
 	}
+	githubOAuthEnabled := cfg.GitHubOAuth.Enabled() && githubStore != nil
 	caps := capabilitiesConfig{
 		AuthEnabled:             cfg.Auth.Enabled(),
 		Persistence:             persistence,
@@ -160,7 +163,7 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		CodeWalkthroughsEnabled: true,
 		AIWalkthroughsEnabled:   aiEnabled,
 		AIBudgetAvailable:       aiBudgetCheck,
-		GitHubOAuthEnabled:      false,
+		GitHubOAuthEnabled:      githubOAuthEnabled,
 	}
 	feedSvc := feed.NewPublicDiscoveryService(discovery, 10*time.Minute)
 	feedSvc.UseCuratedCatalog(discovery, db, preview.service)
@@ -168,7 +171,8 @@ func openApplication(ctx context.Context, cfg config.Config, logger *slog.Logger
 		feedSvc.UsePersonalization(db)
 	}
 	enhanceHandler := handleEnhanceWalkthrough(preview.service, cfg.AI, aiStore, nil)
-	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithAI(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	githubOAuth := newGitHubOAuthService(cfg.GitHubOAuth, githubStore)
+	server := &http.Server{Addr: net.JoinHostPort(os.Getenv("BIND_HOST"), strconv.Itoa(cfg.Port)), Handler: newObservedRouterWithFeatures(logger, feedSvc, preview.service, verifier, stories.isReady, dbPing, accounts, personalization, caps, enhanceHandler, githubOAuth, stories.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("gittok: previews: %s; persistence: %s; walkthrough mode: %s", preview.description, persistence, mode)
 	return &serverApplication{server: server, scheduler: scheduler, closeWalkthrough: stories.close, db: db}, nil
 }
@@ -238,6 +242,10 @@ func newObservedRouterWithPersonalization(logger *slog.Logger, feedSvc interface
 }
 
 func newObservedRouterWithAI(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, storyHandlers ...http.Handler) http.Handler {
+	return newObservedRouterWithFeatures(logger, feedSvc, previewSvc, verifier, isReady, dbPing, accounts, personalization, caps, enhanceHandler, nil, storyHandlers...)
+}
+
+func newObservedRouterWithFeatures(logger *slog.Logger, feedSvc interface{ Handler() http.HandlerFunc }, previewSvc *analysis.Service, verifier *auth.Verifier, isReady func() bool, dbPing func(context.Context) error, accounts AccountStore, personalization PersonalizationStore, caps capabilitiesConfig, enhanceHandler http.Handler, githubOAuth *githubOAuthService, storyHandlers ...http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	var patterns []string
 	handle := func(pattern string, handler http.Handler) {
@@ -286,6 +294,12 @@ func newObservedRouterWithAI(logger *slog.Logger, feedSvc interface{ Handler() h
 	handle("PUT /v1/saved/{owner}/{name}", verifier.Require(handlePutSaved(personalization)))
 	handle("DELETE /v1/saved/{owner}/{name}", verifier.Require(handleDeleteSaved(personalization)))
 	handle("POST /v1/events", verifier.Require(handlePostEvents(personalization)))
+	if githubOAuth != nil {
+		handle("GET /v1/github/connection", verifier.Require(githubOAuth.handleGetConnection()))
+		handle("DELETE /v1/github/connection", verifier.Require(githubOAuth.handleDeleteConnection()))
+		handle("POST /v1/github/oauth/start", verifier.Require(githubOAuth.handleOAuthStart()))
+		handle("GET /v1/github/oauth/callback", githubOAuth.handleOAuthCallback())
+	}
 	if feedSvc != nil {
 		handle("GET /v1/feed", verifier.Optional(feedSvc.Handler()))
 		if searchSvc, ok := feedSvc.(interface{ SearchHandler() http.HandlerFunc }); ok {

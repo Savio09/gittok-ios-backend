@@ -35,6 +35,7 @@ type Config struct {
 	AnalysisLimits analysis.Limits
 	Walkthrough    Walkthrough
 	AI             AIConfig
+	GitHubOAuth    GitHubOAuthConfig
 	Auth           auth.Config
 }
 
@@ -115,6 +116,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.AI, err = loadAI()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GitHubOAuth, err = loadGitHubOAuth()
 	if err != nil {
 		return Config{}, err
 	}

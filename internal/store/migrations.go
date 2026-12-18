@@ -94,6 +94,26 @@ CREATE TABLE IF NOT EXISTS ai_user_usage (
 	request_count INT NOT NULL DEFAULT 0,
 	PRIMARY KEY (principal_id, usage_date)
 );
+
+CREATE TABLE IF NOT EXISTS github_oauth_states (
+	state TEXT PRIMARY KEY,
+	principal_id TEXT NOT NULL REFERENCES users(principal_id) ON DELETE CASCADE,
+	expires_at TIMESTAMPTZ NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_oauth_states_expires ON github_oauth_states (expires_at);
+
+CREATE TABLE IF NOT EXISTS github_connections (
+	principal_id TEXT PRIMARY KEY REFERENCES users(principal_id) ON DELETE CASCADE,
+	github_user_id BIGINT NOT NULL,
+	github_login TEXT NOT NULL,
+	profile_url TEXT NOT NULL,
+	scope TEXT NOT NULL,
+	encrypted_token BYTEA NOT NULL,
+	connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 `
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
