@@ -43,8 +43,11 @@ const (
 	constructGoServerCall    = "go.server-call"  // span: a call resolved to a net/http server entry point
 	constructFlutterEntry    = "flutter.app-entry"
 	constructViteLibrary     = "vite.library-config"
-	constructDockerExpose    = "dockerfile.expose"  // span: an EXPOSE instruction
-	constructNativeShells    = "native-shells"      // listing: android/ and ios/ directories
+	constructDockerExpose    = "dockerfile.expose"            // span: an EXPOSE instruction
+	constructSwiftLibrary    = "swift.library-product"        // span: Package.swift .library( declaration
+	constructSwiftExecutable = "swift.executable-product"     // span: Package.swift .executable( / .executableTarget(
+	constructAndroidApp      = "android.application-manifest" // span: AndroidManifest.xml <application ...>
+	constructNativeShells    = "native-shells"                // listing: android/ and ios/ directories
 	constructIndexHTML       = "entry.index-html"   // listing: an index.html
 	constructSrcApp          = "entry.src-app"      // listing: a src/App root component
 	constructSrcMain         = "entry.src-main"     // listing: a src/main bootstrap
@@ -242,6 +245,21 @@ func validateSpan(st *inspIndex, w Witness) error {
 		start, end, port := dockerExposeSpan(content, st.complete(w.Path))
 		if port == "" || w.Start != start || w.End != end {
 			return fmt.Errorf("%s bytes %d–%d are not a supported complete EXPOSE instruction", w.Path, w.Start, w.End)
+		}
+	case constructSwiftLibrary:
+		info := parseSwiftPackage(content)
+		if !info.hasLibrary() || w.Start != info.libStart || w.End != info.libEnd {
+			return fmt.Errorf("%s bytes %d–%d are not a Package.swift .library() declaration", w.Path, w.Start, w.End)
+		}
+	case constructSwiftExecutable:
+		info := parseSwiftPackage(content)
+		if !info.hasExecutable() || w.Start != info.execStart || w.End != info.execEnd {
+			return fmt.Errorf("%s bytes %d–%d are not a Package.swift executable declaration", w.Path, w.Start, w.End)
+		}
+	case constructAndroidApp:
+		start, end := androidApplicationSpan(content)
+		if end <= start || w.Start != start || w.End != end {
+			return fmt.Errorf("%s bytes %d–%d are not an AndroidManifest.xml <application> tag", w.Path, w.Start, w.End)
 		}
 	default:
 		return fmt.Errorf("unknown span construct %q", w.Construct)

@@ -79,6 +79,7 @@ func (s *Service) Handler() http.Handler {
 		if p.SetupSummary == nil {
 			p.SetupSummary = preview.SummarizeSetupFromPreview(&p)
 		}
+		s.attachArchitecture(&p)
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }

@@ -10,8 +10,8 @@ import (
 // component's read/listing scope. Parsing and target-discovery predicates stay
 // in rustanalysis.go; shared detector ordering and selection stay in classify.go.
 var (
-	rustServerDeps = []string{"axum", "actix-web", "rocket", "warp"}
-	rustCLIDeps    = []string{"clap", "structopt", "argh"}
+	rustServerDeps = []string{"axum", "actix-web", "rocket", "warp", "salvo", "poem", "tonic"}
+	rustCLIDeps    = []string{"clap", "structopt", "argh", "bpaf", "lexopt"}
 )
 
 // rustBinTarget reports whether the crate has a binary target: yes, with the

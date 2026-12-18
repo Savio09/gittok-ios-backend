@@ -215,7 +215,42 @@ type RepoPreview struct {
 	Fit          *Fit                   `json:"fit,omitempty"`
 	Readiness    *ContributionReadiness `json:"readiness,omitempty"`
 	SetupSummary *SetupSummary          `json:"setup_summary,omitempty"`
+	Architecture *CodeArchitecture      `json:"architecture,omitempty"`
 	Sections     []Section              `json:"sections,omitempty"`
+}
+
+// ArchitectureModule summarizes a primary code directory or workspace package
+// derived from the commit-pinned Git tree (never from README prose).
+type ArchitectureModule struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Role      string `json:"role"`
+	FileCount int    `json:"file_count"`
+	URL       string `json:"url,omitempty"`
+}
+
+// CodeSurface is a single code-derived entry point, route, export, command,
+// platform target, or stack highlight tied to commit-pinned source evidence.
+type CodeSurface struct {
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Lines  string `json:"lines,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// CodeArchitecture is a deterministic, README-independent technical blueprint
+// assembled from the Git tree, manifests, and inspected source files.
+type CodeArchitecture struct {
+	Lens              RepoKind             `json:"lens"`
+	Summary           string               `json:"summary"`
+	ReadmeIndependent bool                 `json:"readme_independent"`
+	EvidenceMode      EvidenceMode         `json:"evidence_mode"`
+	Commit            string               `json:"commit,omitempty"`
+	Modules           []ArchitectureModule `json:"modules,omitempty"`
+	EntryPoints       []CodeSurface        `json:"entry_points,omitempty"`
+	Highlights        []CodeSurface        `json:"highlights,omitempty"`
 }
 
 // ReadinessStatus summarizes whether a repository appears contributor-ready

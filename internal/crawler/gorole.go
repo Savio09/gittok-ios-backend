@@ -11,7 +11,12 @@ import (
 // goanalysis.go parses source constructs; gopremises.go independently validates
 // the absence scopes built here. Shared detector order stays in classify.go.
 var (
-	goServerDeps = []string{"github.com/gin-gonic/gin", "github.com/labstack/echo", "github.com/gofiber/fiber", "github.com/go-chi/chi", "github.com/gorilla/mux"}
+	goServerDeps = []string{
+		"github.com/gin-gonic/gin", "github.com/labstack/echo", "github.com/labstack/echo/v4",
+		"github.com/gofiber/fiber", "github.com/gofiber/fiber/v2",
+		"github.com/go-chi/chi", "github.com/go-chi/chi/v5",
+		"github.com/gorilla/mux", "github.com/pocketbase/pocketbase",
+	}
 )
 
 var (

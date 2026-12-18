@@ -215,6 +215,22 @@ func SelectFiles(entries []githubclient.TreeEntry, budget SelectionBudget) []Sel
 			take(i)
 		}
 	}
+	// Reserve up to 2 primary workspace-product manifests (e.g. excalidraw-app/package.json,
+	// apps/*/package.json, crates/*cli*/Cargo.toml, cmd/*/go.mod) so monorepos with
+	// many alphabetical packages do not starve their primary runnable product.
+	wsReserved := 0
+	for i := range cands {
+		if wsReserved >= 2 {
+			break
+		}
+		if cands[i].projectManifest && !cands[i].supporting && cands[i].depth > 0 && isWorkspaceProductManifest(cands[i].Path) {
+			before := count
+			take(i)
+			if count > before {
+				wsReserved++
+			}
+		}
+	}
 	best := -1
 	for i, c := range cands {
 		if c.guidePriority < 0 {
@@ -373,8 +389,11 @@ func scoreTreeFile(p string) fileScore {
 	switch base {
 	case "package.json", "go.mod", "cargo.toml", "pyproject.toml",
 		"requirements.txt", "gemfile", "pom.xml", "build.gradle",
-		"composer.json", "pubspec.yaml", "setup.py":
+		"composer.json", "pubspec.yaml", "setup.py", "package.swift":
 		return fileScore{score: 100 - depth, reason: "dependency/project manifest (strongest signal)", projectManifest: true}
+	}
+	if base == "androidmanifest.xml" {
+		return fileScore{score: 75 - depth, reason: "Android application manifest"}
 	}
 	// Contribution + licensing docs.
 	if strings.HasPrefix(base, "contributing") {
@@ -431,4 +450,22 @@ func isSourceFile(p string) bool {
 		return true
 	}
 	return false
+}
+
+// isWorkspaceProductManifest recognizes primary app/CLI workspace member
+// manifests that should not be crowded out by alphabetical library packages.
+func isWorkspaceProductManifest(p string) bool {
+	lower := strings.ToLower(p)
+	dir := path.Dir(lower)
+	base := path.Base(lower)
+	switch base {
+	case "package.json":
+		return strings.HasSuffix(dir, "-app") || strings.HasPrefix(dir, "apps/")
+	case "cargo.toml":
+		return strings.HasPrefix(dir, "crates/") && (strings.Contains(path.Base(dir), "cli") || strings.Contains(path.Base(dir), "server"))
+	case "go.mod":
+		return strings.HasPrefix(dir, "cmd/")
+	default:
+		return false
+	}
 }

@@ -73,20 +73,69 @@ func metadataMetrics(r githubclient.Repo) []apimodel.Metric {
 	return metrics
 }
 
-// inferKind classifies a repo for the UI badge. Topics are the strongest signal
-// (a repo that calls itself a CLI, prompt, or shell tool is one); language is
-// the fallback. It is a coarse heuristic, honest about being metadata-only.
+// inferKind classifies a repo for the UI badge from GitHub metadata. Topics and
+// description cues disambiguate libraries, CLIs, mobile apps, frontends, and
+// backends before falling back to primary language. It remains a coarse
+// metadata-only heuristic, honest about not having inspected source code.
 func inferKind(r githubclient.Repo) apimodel.RepoKind {
-	for _, t := range r.Topics {
-		if isCLITopic(strings.ToLower(t)) {
-			return apimodel.KindCLI
+	topics := make([]string, 0, len(r.Topics))
+	topicSet := make(map[string]bool, len(r.Topics))
+	for _, raw := range r.Topics {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		if t == "" {
+			continue
 		}
+		topics = append(topics, t)
+		topicSet[t] = true
 	}
-	switch strings.ToLower(r.Language) {
+	desc := strings.ToLower(strings.TrimSpace(r.Description))
+	lang := strings.ToLower(strings.TrimSpace(r.Language))
+
+	hasMobile := anyTopicMatches(topics, mobileTopicMarkers)
+	hasLibrary := anyTopicMatches(topics, libraryTopicMarkers) || anyPhraseMatches(desc, libraryDescCues)
+	hasStandaloneApp := anyTopicMatches(topics, standaloneAppTopicMarkers) || anyPhraseMatches(desc, standaloneAppDescCues)
+	hasCLI := anyTopicMatches(topics, cliMarkers) || anyTopicMatches(topics, extraCLITopicMarkers) || anyPhraseMatches(desc, cliDescCues)
+	hasFrontend := anyTopicMatches(topics, frontendTopicMarkers)
+	hasBackend := anyTopicMatches(topics, backendTopicMarkers) || anyPhraseMatches(desc, backendDescCues)
+
+	// 1. Mobile apps (unless explicitly a library/SDK/architecture framework).
+	if hasMobile && !hasLibrary {
+		return apimodel.KindMobile
+	}
+	if lang == "dart" && !hasLibrary && !hasCLI && !hasBackend {
+		return apimodel.KindMobile
+	}
+
+	// 2. Importable libraries, SDKs, and frameworks — checked before generic CLI /
+	// frontend / backend fallbacks so e.g. terminal/TUI libraries (rich, bubbletea)
+	// and TS libraries (hono, trpc, zustand, query) are not misclassified.
+	if hasLibrary && !hasStandaloneApp {
+		return apimodel.KindLibrary
+	}
+
+	// 3. Standalone CLI tools, compilers, linters, formatters, prompts.
+	if hasCLI {
+		return apimodel.KindCLI
+	}
+
+	// 4. Frontend web apps.
+	if hasFrontend {
+		return apimodel.KindFrontend
+	}
+
+	// 5. Backend servers and services.
+	if hasBackend {
+		return apimodel.KindBackend
+	}
+
+	// 6. Language fallback (preserves G18 metadata contract for plain Go/TS repos).
+	switch lang {
 	case "typescript", "javascript", "vue", "svelte", "html", "css":
 		return apimodel.KindFrontend
-	case "go", "rust", "python", "ruby", "java", "c#", "elixir", "kotlin", "scala", "php":
+	case "go", "rust", "python", "ruby", "java", "c#", "elixir", "scala", "php":
 		return apimodel.KindBackend
+	case "swift", "kotlin", "objective-c":
+		return apimodel.KindMobile
 	default:
 		return apimodel.KindOther
 	}
@@ -102,12 +151,92 @@ var cliMarkers = map[string]bool{
 	"command-line-tool": true, "command-line-interface": true, "cli-tool": true,
 }
 
-func isCLITopic(topic string) bool {
-	if cliMarkers[topic] {
-		return true
+var extraCLITopicMarkers = map[string]bool{
+	"linter": true, "formatter": true, "code-formatter": true, "compiler": true,
+	"sql-compiler": true, "search-tool": true, "git-ui": true, "git-tui": true,
+}
+
+var mobileTopicMarkers = map[string]bool{
+	"ios": true, "android": true, "react-native": true, "expo": true,
+	"flutter": true, "swiftui": true, "uikit": true, "jetpack-compose": true,
+	"mobile": true, "mobile-app": true,
+}
+
+var libraryTopicMarkers = map[string]bool{
+	"library": true, "sdk": true, "package": true, "crate": true, "orm": true,
+	"http-client": true, "state-management": true, "ui-library": true,
+	"component-library": true, "tui-framework": true, "web-framework": true,
+	"testing-library": true, "data-fetching": true, "validation": true,
+	"rpc": true, "trpc": true, "composable-architecture": true,
+	"middleware": true, "router": true, "components": true,
+}
+
+var standaloneAppTopicMarkers = map[string]bool{
+	"cli-tool": true, "command-line-tool": true, "command-line-interface": true,
+	"linter": true, "formatter": true, "code-formatter": true, "compiler": true,
+	"sql-compiler": true, "prompt": true, "shell-prompt": true,
+	"web-server": true, "reverse-proxy": true, "whiteboard": true,
+	"git-tui": true, "git-ui": true, "search-tool": true, "markdown-reader": true,
+}
+
+var frontendTopicMarkers = map[string]bool{
+	"webapp": true, "web-app": true, "whiteboard": true, "canvas": true,
+	"dashboard": true, "editor": true, "spa": true, "nextjs": true,
+	"sveltekit": true, "frontend": true,
+}
+
+var backendTopicMarkers = map[string]bool{
+	"backend": true, "server": true, "web-server": true, "reverse-proxy": true,
+	"api": true, "rest-api": true, "graphql": true, "database": true,
+	"microservice": true, "proxy": true, "realtime": true,
+}
+
+var libraryDescCues = []string{
+	"library", "sdk", "http client", "state management", "async state",
+	"end-to-end typesafe", "terminal formatting", "tui framework",
+	"web framework", "colored terminal text", "component library",
+	"accessible components", "typesafe apis", "composable architecture",
+	"framework for building", "build tool", "frontend tooling",
+}
+
+var standaloneAppDescCues = []string{
+	"backend in 1 file", "realtime backend", "web server", "reverse proxy",
+	"command-line tool", "command line tool", "python linter", "code formatter",
+	"sql compiler", "cross-shell prompt", "virtual whiteboard", "terminal ui for git",
+	"render markdown on the cli", "cat(1) clone", "recursively searches",
+}
+
+var cliDescCues = []string{
+	"command-line", "command line", "cli tool", "linter", "formatter",
+	"sql compiler", "cross-shell prompt", "terminal ui for git",
+	"render markdown on the cli", "cat(1) clone", "recursively searches",
+	"toolchain for web projects",
+}
+
+var backendDescCues = []string{
+	"web server", "realtime backend", "reverse proxy", "backend in 1 file",
+}
+
+func anyTopicMatches(topics []string, markers map[string]bool) bool {
+	for _, topic := range topics {
+		if markers[topic] {
+			return true
+		}
+		for _, part := range strings.Split(topic, "-") {
+			if markers[part] {
+				return true
+			}
+		}
 	}
-	for _, part := range strings.Split(topic, "-") {
-		if cliMarkers[part] {
+	return false
+}
+
+func anyPhraseMatches(text string, phrases []string) bool {
+	if text == "" {
+		return false
+	}
+	for _, phrase := range phrases {
+		if strings.Contains(text, phrase) {
 			return true
 		}
 	}

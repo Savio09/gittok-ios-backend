@@ -68,7 +68,26 @@ func TestInferKind(t *testing.T) {
 		{"client topic is not cli", githubclient.Repo{Language: "Go", Topics: []string{"client", "api"}}, apimodel.KindBackend},
 		{"frontend by lang", githubclient.Repo{Language: "TypeScript", Topics: []string{"canvas", "react"}}, apimodel.KindFrontend},
 		{"backend by lang", githubclient.Repo{Language: "Go", Topics: []string{"backend"}}, apimodel.KindBackend},
+		{"plain Go fallback preserves G18", githubclient.Repo{Language: "Go", Description: "Author purpose"}, apimodel.KindBackend},
 		{"other", githubclient.Repo{Language: "Haskell"}, apimodel.KindOther},
+		// Real curated Layer-1 OSS repos
+		{"ruff linter CLI", githubclient.Repo{Language: "Rust", Description: "An extremely fast Python linter and code formatter, written in Rust.", Topics: []string{"linter", "formatter", "python", "rust"}}, apimodel.KindCLI},
+		{"biome toolchain CLI", githubclient.Repo{Language: "Rust", Description: "A toolchain for web projects, aimed to provide functionalities to maintain them.", Topics: []string{"formatter", "linter", "javascript", "typescript"}}, apimodel.KindCLI},
+		{"sqlc compiler CLI", githubclient.Repo{Language: "Go", Description: "Generate type-safe code from SQL", Topics: []string{"go", "sql", "compiler"}}, apimodel.KindCLI},
+		{"httpx Python library", githubclient.Repo{Language: "Python", Description: "A next generation HTTP client for Python.", Topics: []string{"python", "http", "http-client"}}, apimodel.KindLibrary},
+		{"colorama Python library", githubclient.Repo{Language: "Python", Description: "Simple cross-platform colored terminal text in Python"}, apimodel.KindLibrary},
+		{"rich terminal library", githubclient.Repo{Language: "Python", Description: "Rich is a Python library for rich text and beautiful formatting in the terminal.", Topics: []string{"python", "terminal", "tui"}}, apimodel.KindLibrary},
+		{"bubbletea TUI framework library", githubclient.Repo{Language: "Go", Description: "A powerful little TUI framework", Topics: []string{"go", "tui", "terminal"}}, apimodel.KindLibrary},
+		{"hono web framework library", githubclient.Repo{Language: "TypeScript", Description: "Web framework built on Web Standards", Topics: []string{"typescript", "web-framework", "edge"}}, apimodel.KindLibrary},
+		{"trpc RPC library", githubclient.Repo{Language: "TypeScript", Description: "Move Fast and Break Nothing. End-to-end typesafe APIs made easy.", Topics: []string{"typescript", "rpc", "trpc"}}, apimodel.KindLibrary},
+		{"zustand state library", githubclient.Repo{Language: "TypeScript", Description: "Bear necessities for state management in React", Topics: []string{"react", "state-management"}}, apimodel.KindLibrary},
+		{"tanstack query library", githubclient.Repo{Language: "TypeScript", Description: "Powerful asynchronous state management, server-state utilities and data fetching", Topics: []string{"react", "data-fetching"}}, apimodel.KindLibrary},
+		{"swift composable architecture library", githubclient.Repo{Language: "Swift", Description: "A library for building applications in a consistent and understandable way", Topics: []string{"swift", "ios", "swiftui", "composable-architecture"}}, apimodel.KindLibrary},
+		{"excalidraw frontend app", githubclient.Repo{Language: "TypeScript", Description: "Virtual whiteboard for sketching hand-drawn like diagrams", Topics: []string{"whiteboard", "canvas", "react"}}, apimodel.KindFrontend},
+		{"caddy backend server", githubclient.Repo{Language: "Go", Description: "Fast and extensible multi-platform HTTP/1-2-3 web server with automatic HTTPS", Topics: []string{"go", "web-server", "reverse-proxy"}}, apimodel.KindBackend},
+		{"pocketbase backend", githubclient.Repo{Language: "Go", Description: "Open Source realtime backend in 1 file", Topics: []string{"go", "backend", "realtime"}}, apimodel.KindBackend},
+		{"plantly mobile app", githubclient.Repo{Language: "TypeScript", Description: "Plant care app", Topics: []string{"expo", "react-native", "mobile"}}, apimodel.KindMobile},
+		{"swift app fallback", githubclient.Repo{Language: "Swift", Description: "Native iOS habit tracker"}, apimodel.KindMobile},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

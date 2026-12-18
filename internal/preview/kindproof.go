@@ -196,6 +196,12 @@ func premise(in Input, o crawler.Observation) (string, []apimodel.Source, string
 			phrase = strconv.Quote(w.Path) + " declares a static Vite library build entry"
 		case "dockerfile.expose":
 			phrase = strconv.Quote(w.Path) + " contains an EXPOSE instruction"
+		case "swift.library-product":
+			phrase = strconv.Quote(w.Path) + " declares a SwiftPM library product"
+		case "swift.executable-product":
+			phrase = strconv.Quote(w.Path) + " declares a SwiftPM executable product"
+		case "android.application-manifest":
+			phrase = strconv.Quote(w.Path) + " declares an Android <application> manifest"
 		default:
 			return "", nil, "", false
 		}

@@ -71,6 +71,8 @@ type repoIndex struct {
 	pyOK         bool
 	setupPy      manifestRef
 	pubspec      manifestRef
+	swiftPkg     manifestRef
+	swiftInfo    swiftPackageSummary
 	docker       manifestRef
 	reqs         manifestRef
 	goWork       manifestRef
@@ -128,6 +130,10 @@ func newRepoIndex(st *inspIndex, comp *component, language string) *repoIndex {
 	}
 	ix.setupPy = comp.manifest(kindSetupPy)
 	ix.pubspec = comp.manifest(kindPubspec)
+	ix.swiftPkg = comp.manifest(kindSwiftPM)
+	if ix.swiftPkg.readable() {
+		ix.swiftInfo = parseSwiftPackage(ix.swiftPkg.content)
+	}
 	ix.docker = comp.manifest(kindDocker)
 	ix.reqs = comp.manifest(kindRequirements)
 	ix.goWork = comp.manifest(kindGoWork)
@@ -174,7 +180,7 @@ func maxRoleOf(k manifestKind) apimodel.RepoKind {
 // read or parsed: its declarations are unknown, so the roles it could establish
 // cannot be ruled out.
 func (ix *repoIndex) blockUninspectedManifests() {
-	for _, m := range []manifestRef{ix.pkgRef, ix.goMod, ix.cargo, ix.pyproj, ix.setupPy, ix.pubspec, ix.reqs} {
+	for _, m := range []manifestRef{ix.pkgRef, ix.goMod, ix.cargo, ix.pyproj, ix.setupPy, ix.pubspec, ix.swiftPkg, ix.reqs} {
 		if m.present() && !m.readable() {
 			ix.block(maxRoleOf(m.kind), ix.st.describe(m.path)+"; its declarations are unknown")
 		}
@@ -227,6 +233,8 @@ func (ix *repoIndex) componentName() string {
 		return ix.cargoM.Package.Name
 	case ix.pyHasProject && ix.pyProj.Project.Name != "":
 		return pyDistName(ix.pyProj.Project.Name)
+	case ix.swiftPkg.readable() && ix.swiftInfo.name != "":
+		return ix.swiftInfo.name
 	}
 	return ""
 }
@@ -415,6 +423,16 @@ func detectMobile(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			groups = append(groups, evidenceGroup{listingObs([]string{android, ios}, constructNativeShells, "android/ and ios/ app directories both present (native mobile shells)")})
 		}
 	}
+	// Android application manifest in primary scope (Kotlin/Java Android apps).
+	if p, ok := ix.firstPrimaryPath(func(rel string) bool { return path.Base(rel) == "androidmanifest.xml" }); ok {
+		if f, read := ix.st.files[p]; read {
+			if start, end := androidApplicationSpan(f.Content); end > start {
+				groups = append(groups, evidenceGroup{
+					spanObs(p, start, end, f.Content[start:end], constructAndroidApp, "declares an Android <application> manifest"),
+				})
+			}
+		}
+	}
 	return apimodel.KindMobile, groups
 }
 
@@ -536,8 +554,8 @@ func isAppConfig(lower string) bool {
 // --- backend -----------------------------------------------------------------
 
 var (
-	nodeServerDeps = []string{"express", "fastify", "koa", "@nestjs/core", "@hapi/hapi", "hapi"}
-	pyServerDeps   = []string{"fastapi", "flask", "django", "starlette", "uvicorn", "sanic", "aiohttp", "tornado"}
+	nodeServerDeps = []string{"express", "fastify", "koa", "@nestjs/core", "@hapi/hapi", "hapi", "hono", "elysia", "@trpc/server"}
+	pyServerDeps   = []string{"fastapi", "flask", "django", "starlette", "uvicorn", "sanic", "aiohttp", "tornado", "litestar"}
 )
 
 func detectBackend(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
@@ -652,6 +670,12 @@ func detectCLI(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 			ix.block(apimodel.KindBackend, "cannot conclude the binary target is a command: "+ix.st.describe(ix.cargo.path)+"; a web-framework dependency may lie in the unread remainder")
 		}
 	}
+	// SwiftPM: explicit .executable() or .executableTarget() declaration.
+	if ix.swiftPkg.readable() && ix.swiftInfo.hasExecutable() {
+		groups = append(groups, evidenceGroup{
+			spanObs(ix.swiftPkg.path, ix.swiftInfo.execStart, ix.swiftInfo.execEnd, ix.swiftPkg.content[ix.swiftInfo.execStart:ix.swiftInfo.execEnd], constructSwiftExecutable, "declares a SwiftPM executable product or target"),
+		})
+	}
 	return apimodel.KindCLI, groups
 }
 
@@ -764,6 +788,12 @@ func detectLibrary(ix *repoIndex) (apimodel.RepoKind, []evidenceGroup) {
 				scopeObs(ix.pyproj.path, []string{ix.pyproj.path}, constructCompleteReads, 0, AbsencePythonEntryPoints, "with no command or GUI entry points (importable package)"),
 			})
 		}
+	}
+	// SwiftPM: a complete Package.swift declaring .library() and no executable.
+	if ix.swiftPkg.complete() && ix.swiftInfo.hasLibrary() && !ix.swiftInfo.hasExecutable() {
+		groups = append(groups, evidenceGroup{
+			spanObs(ix.swiftPkg.path, ix.swiftInfo.libStart, ix.swiftInfo.libEnd, ix.swiftPkg.content[ix.swiftInfo.libStart:ix.swiftInfo.libEnd], constructSwiftLibrary, "declares a SwiftPM library product"),
+		})
 	}
 	return apimodel.KindLibrary, groups
 }

@@ -171,3 +171,24 @@ func (s *Service) attachPreviewEvidence(p *apimodel.RepoPreview, commit string, 
 		}
 	}
 }
+
+// attachArchitecture derives the README-independent CodeArchitecture blueprint
+// from the sealed cached SourceSnapshot when available, falling back to the
+// non-README commit-pinned source claims already in the cached preview (e.g.
+// when served from Postgres DBPreviewCache across restarts).
+func (s *Service) attachArchitecture(p *apimodel.RepoPreview) {
+	if !s.publicOnly || p == nil || p.Architecture != nil {
+		return
+	}
+	if s.cache != nil && p.GitHubID > 0 {
+		if entry, ok := s.cache.getEntry(CacheKey{RepoID: p.GitHubID, Owner: p.Owner, Name: p.Name}); ok {
+			if in, err := entry.snapshot.PreviewInput(); err == nil && in.Inspection.Revision.Resolved {
+				if arch := preview.BuildArchitecture(in, p.Kind); arch != nil {
+					p.Architecture = arch
+					return
+				}
+			}
+		}
+	}
+	p.Architecture = preview.BuildArchitectureFromPreview(p)
+}
